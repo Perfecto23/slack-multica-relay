@@ -11,19 +11,19 @@ description: 向 Slack 原线程发送 Relay 任务的答复时使用，覆盖�
 
 1. **读配置**：读 `FINAL_REPLY_CONFIG` 指向的私有 JSON，取 `adapterPath`。语气按 Agent Instructions；写正式长消息或英文消息时再读 `styleGuide`。表情从 `emojiGuide` 挑，常用池不够再按名称查 `emojiCatalog`。两者都没配置时，分别用 [通用回复风格](references/reply-style.md) 和 [Emoji 使用](references/emoji-guide.md)。
 2. **写正文**：把完整正文写进任务私有目录的 UTF-8 文件，只写给 Slack 读者看的内容。用标准 Markdown（`**粗体**`、`[文字](链接)`、列表、表格、代码块），adapter 以 Block Kit markdown block 发送，由 Slack 原生渲染；正文控制在 12000 字以内。Footer（统计、任务链接、PR）由 adapter 生成。
-3. **写 GitHub 证据（可选）**：本轮自己用 `gh` 处理并回读过的 PR 或分支，写进 `github-context.json`，最多五项。PR Review/复审另读 [PR 回执](references/pr-review-receipt.md)。
+3. **写 GitHub 证据（可选）**：本轮自己用 `gh` 处理并回读过的 PR 或分支，写进 `github-context.json`，最多八项。PR 可附可选状态 `state`（`approved` / `commented` / `changes_requested` / `merged` / `closed` / `draft` / `open`；仅在本轮真实完成并回读 Approve 后才填 `approved`）；`branch` 在有 PR 时可省略。PR Review/复审另读 [PR 回执](references/pr-review-receipt.md)。
 
    ```json
    {"version": 1,
-    "pullRequests": [{"repository": "owner/repo", "branch": "feature/name", "number": 123, "url": "https://github.com/owner/repo/pull/123"}],
+    "pullRequests": [{"repository": "owner/repo", "number": 123, "url": "https://github.com/owner/repo/pull/123", "state": "approved"}],
     "branches": []}
    ```
 
 4. **挂附件（可选）**：请求明确要文件时，按 [附件交付](references/attachment-delivery.md) 先把文件挂到本轮 task 的 Multica 评论。
-5. **发送**：执行一条命令；有 GitHub 证据加 `--github-context-file <文件>`，有附件加 `--deliver-task-attachments`。
+5. **发送**：执行一条命令；做过查证/改代码/审 PR 等工具调用时，建议加简短的 `--note "一句话动作收据"`（≤ 20 字纯文本，如 `翻了 Datadog 日志和 T2 表`、`核完 3 个 PR 的 IAM 边界`；短闲聊可不传，由配置词库兜底）；有 GitHub 证据加 `--github-context-file <文件>`，有附件加 `--deliver-task-attachments`。
 
    ```bash
-   python3 <adapterPath> --config "$FINAL_REPLY_CONFIG" --issue-id <当前 Issue UUID> --current-run --text-file <正文文件>
+   python3 <adapterPath> --config "$FINAL_REPLY_CONFIG" --issue-id <当前 Issue UUID> --current-run --text-file <正文文件> --note "核完 3 个 PR 的 Terraform plan"
    ```
 
    `--current-run` 按 `MULTICA_TASK_ID` 回读当前 run，自动确定回复对象（Slack 追问、owner 要求发到 Slack 的 Multica 评论、被派单 Agent 交回的结果、定时唤醒），采集统计和任务链接，并在收尾时自动清理本轮及被折叠合并（`coalesced`）或被 Steer 插话（`supplement`）进本轮的排队/等待/离线表情。

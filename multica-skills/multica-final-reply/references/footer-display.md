@@ -1,11 +1,12 @@
 # Footer 展示
 
-adapter 从结构化文件生成 context blocks 及等价的 fallback text，Agent 不手写 Footer。
+adapter 从结构化文件与命令行参数生成 context blocks 及等价的 fallback text，Agent 不在正文里手写 Footer。
 
-- 统计行展示耗时、配置模型和非零 tools/skills，具体显示哪几项由私有 JSON 的 `footerStats` 决定（默认全显示），模型位置可由 `modelLabel` 换成与模型无关的自定义文字；有已核实的 `issue_identifier`、`issue_url` 时，在同一行末尾追加可点击的 Multica 任务编号。没有统计时也可单独显示任务入口；没有链接时省略，不猜 URL。
-- 每个 PR 单独一行：仓库名称、行内代码分支和 PR 链接。显示省略 owner，校验和去重使用完整 `owner/repo`。没有 PR 的已核验分支也可单独显示。
-- `duration_seconds` 截至采集时刻，tools 是已返回日志的 tool_use 数量；skills 按读取路径及返回 frontmatter 关联并去重，兼容并行乱序，无法确认的读取省略。它们不代表 run 结束后的最终总量；模型来自 run 所属 Agent 配置，不代表实际计费或执行模型证明。
-- 图标默认为标准 Unicode，可通过私有 JSON 的 `icons` 覆盖 time/model/tools/skills/github/multica。workspace 自定义图标和个人 attribution 不写死在公共代码中。
-- 有本轮统计时不重复旧 envelope 模型行，始终保留配置的 attribution。source scope、delivery marker、at-most-once ledger 与发送后回读仍由 adapter 负责。
-
-模型统计中的 service_tier 只有与已核验 Agent 配置同源、且值为 priority 时，adapter 才显示 ⚡ Fast。default、未知或缺失时省略标记。Team 从当前真实 run 的 Agent 采集，不使用旧 Agent 的冻结快照冒充实际执行者。
+- **布局模式（`footerLayout`）**：
+  - `inline`（动作收据模式，推荐）：日常回复压成 1 行 `署名 · 耗时 · [模型简称] · 动作收据 · 工单号`；涉及 PR 或分支时在其上方追加 1 行按仓库归并的 GitHub 交付行，总共最多 2 行。
+  - `stacked`（默认兼容）：统计行、每条 GitHub 项、署名行各自独立一个 context block。
+- **Agent 动作收据（`--note`）与默认兜底（`defaultNotes`）**：Agent 在做过查证、审 PR、改代码等工具调用后，通过 `--note` 传入一句简短纯文本收据（建议 ≤ 20 字，最长 36 字自动截断；禁止换行、`<@...>`、`|`、`` ` `` 和 URL）。未传 `--note`（例如短闲聊）时自动回退到私有 JSON 的 `defaultNotes` 词库（与模型展示完全解耦，兼容旧字段 `modelLabel`）；与 `--progress` 进度卡形成「进行中 → 结束后底栏留痕」闭环。
+- **真实模型展示（可选）**：仅当 `footerStats` 包含 `"model"`（且未配 `defaultNotes`/`modelLabel`）或当前频道列入 `showModelChannels` 时才展示真实模型（可通过 `modelAliases` 将底层模型名缩成短名称）；不配置时默认不露出模型。
+- **短闲聊轻量化（`compactShortChat`）**：`inline` 模式下默认开启；当本轮无 PR/分支、`tools == 0` 且耗时 `< 25s` 时，隐藏耗时并把 Multica 工单收成仅保留图标的可点击链接。
+- **PR 同仓归并与状态标**：`github-context.json` 合计最多 8 项，`branch` 对 PR 可选，并支持白名单 `state` 枚举（`approved` → `✓`、`commented`/`changes_requested` → `💬`、`merged` → `⤴`、`closed` → `(closed)`、`draft` → `(draft)`、`open` 无后缀）。`inline` 模式下同仓 PR 合并为 `repo #324✓ #333✓ #344💬`，跨仓用 `·` 分隔；仅推分支未开 PR 时展示截断分支名（≤ 24 字符）。显示省略 owner，校验和去重仍用完整 `owner/repo` 与规范 PR URL。
+- **统计与确定性边界**：`duration_seconds` 截至采集时刻，tools/skills 来自当前 run 日志；`service_tier` 仅在同源且为 `priority` 时追加 `⚡ Fast`。路由、delivery marker（末尾 `relay-delivery-<sha256>` context block）、at-most-once ledger 与发送后回读始终由 adapter 负责。

@@ -1733,5 +1733,286 @@ class InterimAndSteerSupplementTests(unittest.TestCase):
             reply.check_thread_freshness('tok', cfg, env, ack_thread_ts='100.000002')
 
 
+class ActionReceiptFooterTests(unittest.TestCase):
+    base_cfg = {
+        **CONFIG,
+        'displayName': ':bot: 小 P',
+        'footerLayout': 'inline',
+        'footerStats': ['time'],
+        'icons': {'github': ':gh:', 'multica': ':mc:'},
+        'defaultNotes': ['脑子在线', '边摸鱼边想的'],
+        'modelAliases': {'gemini-4-hydrogen-medium': 'Gemini 4'},
+        'showModelChannels': ['D09SELF01'],
+    }
+
+    def write_json(self, directory, name, payload):
+        path = Path(directory) / name
+        path.write_text(json.dumps(payload))
+        return path
+
+    def test_inline_groups_same_repo_prs_with_states_and_truncates_standalone_branches(self):
+        github = {
+            'version': 1,
+            'pullRequests': [
+                {'repository': 'org/moego-infra-cloud', 'number': 324,
+                 'url': 'https://github.com/org/moego-infra-cloud/pull/324', 'state': 'approved'},
+                {'repository': 'org/moego-infra-cloud', 'number': 333,
+                 'url': 'https://github.com/org/moego-infra-cloud/pull/333', 'state': 'APPROVED'},
+                {'repository': 'org/moego-infra-cloud', 'number': 344,
+                 'url': 'https://github.com/org/moego-infra-cloud/pull/344', 'state': 'commented'},
+                {'repository': 'org/moego-bff', 'number': 812,
+                 'url': 'https://github.com/org/moego-bff/pull/812'},
+                {'repository': 'org/moego-bff', 'number': 815,
+                 'url': 'https://github.com/org/moego-bff/pull/815', 'state': 'draft'},
+                {'repository': 'org/moego-ai-platform', 'number': 518,
+                 'url': 'https://github.com/org/moego-ai-platform/pull/518', 'state': 'merged'},
+            ],
+            'branches': [
+                {'repository': 'org/retellai-agent', 'branch': 'wip/ai-340-bd-vaccine-edge-repro'},
+            ],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            gh_path = self.write_json(directory, 'gh.json', github)
+            rows = reply.github_footers(gh_path, self.base_cfg)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(
+            rows[0],
+            ':gh: moego-infra-cloud '
+            '<https://github.com/org/moego-infra-cloud/pull/324|#324>✓ '
+            '<https://github.com/org/moego-infra-cloud/pull/333|#333>✓ '
+            '<https://github.com/org/moego-infra-cloud/pull/344|#344>💬 · '
+            'moego-bff <https://github.com/org/moego-bff/pull/812|#812> '
+            '<https://github.com/org/moego-bff/pull/815|#815> (draft) · '
+            'moego-ai-platform <https://github.com/org/moego-ai-platform/pull/518|#518>⤴ · '
+            'retellai-agent `wip/ai-340-bd-vaccine-e…`',
+        )
+
+    def test_inline_action_receipt_uses_note_and_shows_model_alias_only_in_configured_channels(self):
+        run_data = {
+            'version': 1, 'issue_id': 'I1', 'run_id': 'R1',
+            'issue_identifier': 'PERF-482', 'issue_url': 'https://multica.example/perf/issues/I1',
+            'statistics': {
+                'duration_seconds': 166, 'model': 'gemini-4-hydrogen-medium',
+                'model_source': 'agent_config', 'tools': 14, 'skills': 2,
+            },
+        }
+        gh_data = {
+            'version': 1,
+            'pullRequests': [{'repository': 'org/moego-infra-cloud', 'number': 324,
+                              'url': 'https://github.com/org/moego-infra-cloud/pull/324', 'state': 'approved'}],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            run_ctx = reply.parse_run_context(self.write_json(directory, 'run.json', run_data), 'I1', 'R1')
+            gh_rows = reply.github_footers(self.write_json(directory, 'gh.json', gh_data), self.base_cfg)
+
+        # Group channel: hides real model, keeps 2 context blocks with relay-delivery on the bottom block.
+        marker = 'relay-delivery-' + 'a' * 64
+        group_res = reply.render_reply(
+            self.base_cfg, {'eventPayload': EVENT}, '已审完。',
+            delivery_block_id=marker, github_rows=gh_rows, run_context=run_ctx,
+            action_note='核完 3 个 PR 的 Terraform plan',
+        )
+        self.assertEqual(len(group_res['blocks']), 3)
+        self.assertEqual(group_res['blocks'][1]['type'], 'context')
+        self.assertEqual(group_res['blocks'][1]['elements'][0]['text'],
+                         ':gh: moego-infra-cloud <https://github.com/org/moego-infra-cloud/pull/324|#324>✓')
+        self.assertEqual(group_res['blocks'][2]['block_id'], marker)
+        self.assertEqual(
+            group_res['blocks'][2]['elements'][0]['text'],
+            ':bot: 小 P · 2m 46s · 核完 3 个 PR 的 Terraform plan · <https://multica.example/perf/issues/I1|PERF-482>',
+        )
+
+        # Self-DM channel: additionally displays model alias before action note.
+        dm_env = {'eventPayload': {**EVENT, 'channelId': 'D09SELF01'}}
+        dm_res = reply.render_reply(
+            self.base_cfg, dm_env, '已审完。',
+            delivery_block_id=marker, github_rows=gh_rows, run_context=run_ctx,
+            action_note='翻了 Datadog + T2 表',
+        )
+        self.assertEqual(
+            dm_res['blocks'][-1]['elements'][0]['text'],
+            ':bot: 小 P · 2m 46s · Gemini 4 · 翻了 Datadog + T2 表 · <https://multica.example/perf/issues/I1|PERF-482>',
+        )
+
+    def test_inline_short_chat_collapses_duration_and_issue_link_and_falls_back_to_default_notes(self):
+        run_data = {
+            'version': 1, 'issue_id': 'I1', 'run_id': 'R_CHAT',
+            'issue_identifier': 'PERF-475', 'issue_url': 'https://multica.example/perf/issues/I1',
+            'statistics': {
+                'duration_seconds': 14, 'model': 'gemini-4-hydrogen-medium',
+                'model_source': 'agent_config', 'tools': 0, 'skills': 0,
+            },
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            run_ctx = reply.parse_run_context(self.write_json(directory, 'run.json', run_data), 'I1', 'R_CHAT')
+
+        res = reply.render_reply(self.base_cfg, {'eventPayload': EVENT}, '哈哈收到', run_context=run_ctx)
+        footer = res['blocks'][-1]['elements'][0]['text']
+        self.assertEqual(len(res['blocks']), 2)
+        self.assertNotIn('14s', footer)
+        self.assertNotIn('PERF-475', footer)
+        self.assertNotIn('Gemini 4', footer)
+        self.assertNotIn('gemini-4-hydrogen-medium', footer)
+        self.assertTrue(footer.endswith('· <https://multica.example/perf/issues/I1|:mc:>'))
+        self.assertTrue(any(label in footer for label in self.base_cfg['defaultNotes']))
+
+        # No run_context fallback still uses defaultNotes without exposing any model.
+        res_fallback = reply.render_reply(self.base_cfg, {'eventPayload': EVENT}, '哈哈收到')
+        fb_footer = res_fallback['blocks'][-1]['elements'][0]['text']
+        self.assertTrue(any(label in fb_footer for label in self.base_cfg['defaultNotes']))
+        self.assertNotIn('gemini', fb_footer)
+
+        # When compactShortChat is disabled, duration and full identifier remain visible.
+        full_cfg = {**self.base_cfg, 'compactShortChat': False}
+        res_full = reply.render_reply(full_cfg, {'eventPayload': EVENT}, '哈哈收到', run_context=run_ctx)
+        self.assertIn('14s', res_full['blocks'][-1]['elements'][0]['text'])
+        self.assertIn('<https://multica.example/perf/issues/I1|PERF-475>', res_full['blocks'][-1]['elements'][0]['text'])
+
+    def test_action_note_sanitization_truncation_and_rejection(self):
+        self.assertIsNone(reply.normalize_action_note(None))
+        self.assertIsNone(reply.normalize_action_note('   \t  '))
+        self.assertEqual(reply.normalize_action_note('  翻了   Datadog & T2 日志  '), '翻了 Datadog &amp; T2 日志')
+        long_note = '这是一段超过三十六个字符的动作收据说明文本用于测试自动截断行为是否正常工作哦'
+        truncated = reply.normalize_action_note(long_note)
+        self.assertEqual(len(truncated), reply.MAX_ACTION_NOTE_LEN)
+        self.assertTrue(truncated.endswith('…'))
+        for bad in ('<@U123>', '<!here>', 'line1\nline2', 'a\u2028b', 'a|b', '`code`', 'https://evil.test'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, 'invalid_action_note'):
+                reply.normalize_action_note(bad)
+
+    def test_edge_cases_closed_pr_priority_note_fallback_and_config_errors_surface(self):
+        # 1. Closed PR state + branches=None + PR/branch deduplication before 8-item cap.
+        with tempfile.TemporaryDirectory() as directory:
+            gh_path = self.write_json(directory, 'gh.json', {
+                'version': 1,
+                'pullRequests': [
+                    {'repository': 'org/repo', 'branch': f'b{i}', 'number': i,
+                     'url': f'https://github.com/org/repo/pull/{i}',
+                     'state': 'closed' if i == 1 else 'approved'}
+                    for i in range(1, 6)
+                ],
+                'branches': [{'repository': 'org/repo', 'branch': f'b{i}'} for i in range(1, 6)],
+            })
+            rows = reply.github_footers(gh_path, self.base_cfg)
+            self.assertIn('#1> (closed)', rows[0])
+            self.assertNotIn('`b1`', rows[0])
+
+            gh_null_branches = self.write_json(directory, 'gh2.json', {
+                'version': 1, 'pullRequests': [], 'branches': None,
+            })
+            self.assertEqual(reply.github_footers(gh_null_branches, self.base_cfg), [])
+
+            # 2. Priority tier preserves ⚡ Fast with --note and avoids duplicating it in showModelChannels.
+            run_data = {
+                'version': 1, 'issue_id': 'I1', 'run_id': 'R_FAST',
+                'statistics': {
+                    'duration_seconds': 0, 'model': 'gemini-4-hydrogen-medium',
+                    'model_source': 'agent_config', 'service_tier': 'priority',
+                    'service_tier_source': 'agent_config', 'tools': 0, 'skills': 1,
+                },
+            }
+            run_ctx = reply.parse_run_context(self.write_json(directory, 'run.json', run_data), 'I1', 'R_FAST')
+            # Group channel with 'model' off: no ⚡ Fast and no model; with 'model' on: note gets ⚡ Fast.
+            res_group = reply.render_reply(self.base_cfg, {'eventPayload': EVENT}, 'ok',
+                                           run_context=run_ctx, action_note='翻了日志')
+            group_footer = res_group['blocks'][-1]['elements'][0]['text']
+            self.assertIn('翻了日志', group_footer)
+            self.assertNotIn('⚡ Fast', group_footer)
+            self.assertNotIn('0s', group_footer)
+            res_group_model = reply.render_reply({**self.base_cfg, 'footerStats': ['time', 'model']},
+                                                 {'eventPayload': EVENT}, 'ok',
+                                                 run_context=run_ctx, action_note='翻了日志')
+            self.assertIn('翻了日志 ⚡ Fast', res_group_model['blocks'][-1]['elements'][0]['text'])
+            # Self-DM channel: model alias carries ⚡ Fast once, note does not duplicate it.
+            res_dm = reply.render_reply(self.base_cfg, {'eventPayload': {**EVENT, 'channelId': 'D09SELF01'}},
+                                        'ok', run_context=run_ctx, action_note='翻了日志')
+            dm_footer = res_dm['blocks'][-1]['elements'][0]['text']
+            self.assertIn('Gemini 4 ⚡ Fast · 翻了日志', dm_footer)
+            self.assertEqual(dm_footer.count('⚡ Fast'), 1)
+            # When 'skills' is shown and skills=1, do not treat as short chat (keep 0s duration).
+            skills_cfg = {**self.base_cfg, 'footerStats': ['time', 'skills']}
+            res_skills = reply.render_reply(skills_cfg, {'eventPayload': EVENT}, 'ok', run_context=run_ctx)
+            self.assertIn('0s', res_skills['blocks'][-1]['elements'][0]['text'])
+            self.assertIn('1 skills', res_skills['blocks'][-1]['elements'][0]['text'])
+
+            # 3. Stacked mode with self-collected context still surfaces invalid config errors.
+            bad_cfg_path = self.write_json(directory, 'bad_cfg.json', {
+                **CONFIG, 'workspaceId': 'W1', 'projectId': 'P1',
+                'serverUrl': 'https://multica.test', 'showModelChannels': ['bad-chan'],
+            })
+            text_path = Path(directory) / 'body.md'
+            text_path.write_text('hello')
+            collected_dir = Path(directory) / 'collected'
+            collected_dir.mkdir()
+            collected_run = self.write_json(collected_dir, 'run.json', run_data)
+            with patch.object(reply, 'resolve_current_run', return_value=(None, False, [])), \
+                    patch.object(reply, 'collect_run_context', return_value=str(collected_run)), \
+                    patch.object(reply, 'read_source', return_value={'eventPayload': EVENT}), \
+                    patch.dict(os.environ, {'MULTICA_TASK_ID': 'R_FAST'}):
+                with self.assertRaisesRegex(ValueError, 'invalid_show_model_channels'):
+                    reply.main(['--config', str(bad_cfg_path), '--issue-id', 'I1',
+                                '--current-run', '--text-file', str(text_path), '--dry-run'])
+
+            # 4. Whitespace-only --note on --clear-start-reaction is still rejected.
+            with self.assertRaisesRegex(ValueError, 'invalid_cleanup_arguments'):
+                reply.main(['--config', str(bad_cfg_path), '--issue-id', 'I1',
+                            '--clear-start-reaction', '--note', '   '])
+
+    def test_rejects_invalid_github_state_and_footer_config_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            bad_gh = self.write_json(directory, 'gh.json', {
+                'version': 1,
+                'pullRequests': [{'repository': 'org/repo', 'number': 1,
+                                  'url': 'https://github.com/org/repo/pull/1', 'state': 'hacked'}],
+            })
+            with self.assertRaisesRegex(ValueError, 'invalid_github_context'):
+                reply.github_footers(bad_gh, self.base_cfg)
+        with self.assertRaisesRegex(ValueError, 'invalid_footer_layout'):
+            reply.footer_layout({'footerLayout': 'grid'})
+        with self.assertRaisesRegex(ValueError, 'invalid_show_model_channels'):
+            reply.should_show_model({'showModelChannels': ['not-a-channel']}, 'C1')
+        with self.assertRaisesRegex(ValueError, 'invalid_model_aliases'):
+            reply.model_alias({'modelAliases': {'m': '<@U1>'}}, 'm')
+        with self.assertRaisesRegex(ValueError, 'invalid_default_notes'):
+            reply.default_note({'defaultNotes': ['<!here>']}, 'R1')
+        with self.assertRaisesRegex(ValueError, 'invalid_default_notes'):
+            reply.default_note({'defaultNotes': []}, 'R1')
+
+    def test_main_dry_run_supports_note_and_rejects_note_on_cleanup(self):
+        envelope = {'eventPayload': {**EVENT, 'messageTs': '101.000001'}}
+        cfg = {**self.base_cfg, 'workspaceId': 'W1', 'projectId': 'P1', 'serverUrl': 'https://multica.test'}
+        run_data = {
+            'version': 1, 'issue_id': 'I1', 'run_id': 'R1',
+            'issue_identifier': 'PERF-482', 'issue_url': 'https://multica.example/perf/issues/I1',
+            'statistics': {'duration_seconds': 95, 'model': 'gemini-4-hydrogen-medium',
+                           'model_source': 'agent_config', 'tools': 4},
+        }
+        gh_data = {
+            'version': 1,
+            'pullRequests': [{'repository': 'org/repo', 'number': 9,
+                              'url': 'https://github.com/org/repo/pull/9', 'state': 'approved'}],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            cfg_path = self.write_json(directory, 'cfg.json', cfg)
+            run_path = self.write_json(directory, 'run.json', run_data)
+            gh_path = self.write_json(directory, 'gh.json', gh_data)
+            text_path = Path(directory) / 'body.md'
+            text_path.write_text('已处理完。')
+            out = io.StringIO()
+            with patch.object(reply, 'read_source', return_value=envelope), \
+                    patch.dict(os.environ, {'MULTICA_TASK_ID': 'R1'}), redirect_stdout(out):
+                reply.main(['--config', str(cfg_path), '--issue-id', 'I1', '--text-file', str(text_path),
+                            '--run-context-file', str(run_path), '--github-context-file', str(gh_path),
+                            '--note', '审完 #9 并跑通单测', '--dry-run'])
+            payload = json.loads(out.getvalue())
+            self.assertEqual(payload['blocks'][-2]['elements'][0]['text'],
+                             ':gh: repo <https://github.com/org/repo/pull/9|#9>✓')
+            self.assertEqual(payload['blocks'][-1]['elements'][0]['text'],
+                             ':bot: 小 P · 1m 35s · 审完 #9 并跑通单测 · <https://multica.example/perf/issues/I1|PERF-482>')
+            with self.assertRaisesRegex(ValueError, 'invalid_cleanup_arguments'):
+                reply.main(['--config', str(cfg_path), '--issue-id', 'I1',
+                            '--clear-start-reaction', '--note', 'bad'])
+
+
 if __name__ == '__main__':
     unittest.main()

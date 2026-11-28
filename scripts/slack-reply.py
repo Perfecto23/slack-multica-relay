@@ -37,28 +37,142 @@ def envelope_from_text(text):
     return data
 
 
-def footer_for(config, envelope):
-    name = config['displayName']
-    if not isinstance(name, str) or not 1 <= len(name) <= 64 or re.search(r'[\n\r<>]', name):
+FOOTER_STATS = ('time', 'model', 'tools', 'skills')
+FOOTER_LAYOUTS = ('stacked', 'inline')
+PR_STATE_SUFFIX = {
+    'open': '',
+    'approved': '✓',
+    'commented': '💬',
+    'changes_requested': '💬',
+    'merged': '⤴',
+    'closed': ' (closed)',
+    'draft': ' (draft)',
+}
+MAX_ACTION_NOTE_LEN = 36
+MAX_INLINE_BRANCH_LEN = 24
+MAX_GITHUB_ITEMS = 8
+
+
+def validate_display_name(config):
+    name = config.get('displayName')
+    if not isinstance(name, str) or not name.strip() or not 1 <= len(name) <= 64 or re.search(r'[\n\r<>]', name):
         raise ValueError('invalid_display_name')
-    footer = name
+    return name
+
+
+def footer_layout(config):
+    value = config.get('footerLayout', 'stacked')
+    if value not in FOOTER_LAYOUTS:
+        raise ValueError('invalid_footer_layout')
+    return value
+
+
+def compact_short_chat(config):
+    if 'compactShortChat' not in config:
+        return footer_layout(config) == 'inline'
+    value = config['compactShortChat']
+    if not isinstance(value, bool):
+        raise ValueError('invalid_compact_short_chat')
+    return value
+
+
+def model_alias(config, model):
+    aliases = config.get('modelAliases')
+    if aliases is None:
+        return model
+    if not isinstance(aliases, dict):
+        raise ValueError('invalid_model_aliases')
+    for key, val in aliases.items():
+        if (not isinstance(key, str) or not key.strip() or not 1 <= len(key) <= 200
+                or not isinstance(val, str) or not val.strip() or not 1 <= len(val) <= 40
+                or re.search(r'[\r\n<>`|]', val)):
+            raise ValueError('invalid_model_aliases')
+    return aliases.get(model, model)
+
+
+def should_show_model(config, channel_id):
+    channels = config.get('showModelChannels')
+    if channels is None:
+        return False
+    if not isinstance(channels, (list, tuple)):
+        raise ValueError('invalid_show_model_channels')
+    for item in channels:
+        if not isinstance(item, str) or (item != 'all' and not re.fullmatch(r'[CDG][A-Z0-9]+', item)):
+            raise ValueError('invalid_show_model_channels')
+    return 'all' in channels or (isinstance(channel_id, str) and channel_id in channels)
+
+
+def normalize_action_note(raw):
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        raise ValueError('invalid_action_note')
+    # Reject control breaks, Slack mrkdwn/mention syntax and URLs so agent notes stay plain text.
+    if re.search(r'[\r\n\v\f\u2028\u2029<>`|]', raw) or re.search(r'https?://', raw, re.IGNORECASE):
+        raise ValueError('invalid_action_note')
+    cleaned = re.sub(r'[ \t]+', ' ', raw).strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > MAX_ACTION_NOTE_LEN:
+        cleaned = cleaned[:MAX_ACTION_NOTE_LEN - 1].rstrip() + '…'
+    return cleaned.replace('&', '&amp;')
+
+
+def snapshot_model_info(config, envelope):
     snapshot = envelope.get('replyContext')
     if not isinstance(snapshot, dict):
-        return footer
+        return None, False
     if (snapshot.get('type') != 'slack_reply_context' or snapshot.get('source') != 'agent_config'
             or snapshot.get('status') != 'available' or reply_assignee(config) != ('agent', snapshot.get('agentId'))):
-        return footer
-    if 'model' not in footer_stats(config):
-        return footer
+        return None, False
     model = snapshot.get('model')
     if not isinstance(model, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,199}', model):
+        return None, False
+    return model, snapshot.get('serviceTier') == 'priority'
+
+
+def pick_note_text(value, seed, error_code):
+    if isinstance(value, list) and value:
+        # The run id picks the entry so every render of one run shows the same text.
+        value = value[int(hashlib.sha256(str(seed).encode()).hexdigest(), 16) % len(value)]
+    if not isinstance(value, str) or not value.strip() or not 1 <= len(value) <= 80 or re.search(r'[\r\n<>`|]', value):
+        raise ValueError(error_code)
+    return value
+
+
+def default_note(config, seed):
+    if 'defaultNotes' not in config or config['defaultNotes'] is None:
+        return None
+    return pick_note_text(config['defaultNotes'], seed, 'invalid_default_notes')
+
+
+def footer_for(config, envelope, action_note=None):
+    footer = validate_display_name(config)
+    model, is_priority = snapshot_model_info(config, envelope)
+    shown = footer_stats(config)
+    channel_id = (envelope.get('eventPayload') or {}).get('channelId')
+    show_real = should_show_model(config, channel_id) and bool(model)
+    fast_suffix = ' ⚡ Fast' if is_priority else ''
+    seed = (envelope.get('eventPayload') or {}).get('messageTs') \
+        or (envelope.get('replyContext') or {}).get('agentId') or model or 'default'
+    note_text = action_note if action_note is not None else default_note(config, seed)
+    if note_text:
+        if show_real:
+            footer += ' · ' + model_alias(config, model) + fast_suffix
+        footer += ' · ' + icon(config, 'model') + ' ' + note_text + ('' if show_real else (fast_suffix if 'model' in shown else ''))
+        return footer
+    if 'model' not in shown or not model:
+        return footer
+    if show_real:
+        footer += ' · ' + icon(config, 'model') + ' ' + model_alias(config, model) + fast_suffix
+        if config.get('modelLabel') is not None:
+            footer += ' · ' + model_label(config, model_alias(config, model), seed)
         return footer
     if config.get('modelLabel') is not None:
-        seed = (envelope.get('eventPayload') or {}).get('messageTs') or snapshot.get('agentId') or model
-        footer += ' · ' + icon(config, 'model') + ' ' + model_label(config, model, seed)
+        footer += ' · ' + icon(config, 'model') + ' ' + model_label(config, model_alias(config, model), seed)
     else:
-        footer += ' · 配置模型：' + model
-    if snapshot.get('serviceTier') == 'priority':
+        footer += ' · 配置模型：' + model_alias(config, model)
+    if is_priority:
         footer += ' · ⚡ Fast'
     return footer
 
@@ -83,115 +197,255 @@ def icon(config, name):
     return value
 
 
-FOOTER_STATS = ('time', 'model', 'tools', 'skills')
-
-
 def footer_stats(config):
     value = config.get('footerStats', FOOTER_STATS)
-    if not isinstance(value, list | tuple) or any(item not in FOOTER_STATS for item in value):
+    if not isinstance(value, (list, tuple)) or any(item not in FOOTER_STATS for item in value):
         raise ValueError('invalid_footer_stats')
     return set(value)
 
 
 def model_label(config, model, run_id):
-    value = config.get('modelLabel', model)
-    if isinstance(value, list) and value:
-        # The run id picks the label so every render of one run shows the same text.
-        value = value[int(hashlib.sha256(str(run_id).encode()).hexdigest(), 16) % len(value)]
-    if not isinstance(value, str) or not 1 <= len(value) <= 80 or re.search(r'[\r\n<>`|]', value):
-        raise ValueError('invalid_model_label')
-    return value
+    return pick_note_text(config.get('modelLabel', model), run_id, 'invalid_model_label')
 
 
-def run_statistics(path, issue_id, task_id=None, config=None):
+def parse_run_context(path, issue_id, task_id=None):
     if not path:
         return None
     data = json.loads(Path(path).read_text())
-    if (not isinstance(data, dict) or data.get('version') != 1 or data.get('issue_id') != issue_id
+    version = data.get('version') if isinstance(data, dict) else None
+    if (not isinstance(data, dict) or isinstance(version, bool) or version != 1 or data.get('issue_id') != issue_id
             or (task_id is not None and data.get('run_id') != task_id)):
         raise ValueError('invalid_run_context')
     stats = data.get('statistics')
     if not isinstance(stats, dict):
         raise ValueError('invalid_run_context')
-    config = config or {}
-    shown = footer_stats(config)
-    rendered = []
-    duration = format_duration(stats.get('duration_seconds'))
-    if duration and 'time' in shown:
-        rendered.append(icon(config, 'time') + ' ' + duration)
-    model = stats.get('model')
-    if ('model' in shown and stats.get('model_source') == 'agent_config' and isinstance(model, str)
-            and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,199}', model)):
-        fast = ' ⚡ Fast' if stats.get('service_tier_source') == 'agent_config' and stats.get('service_tier') == 'priority' else ''
-        rendered.append(icon(config, 'model') + ' ' + model_label(config, model, data.get('run_id')) + fast)
+    raw_duration = stats.get('duration_seconds')
+    duration = format_duration(raw_duration)
+    duration_seconds = raw_duration if duration is not None else None
+    raw_model = stats.get('model')
+    model = (raw_model if stats.get('model_source') == 'agent_config' and isinstance(raw_model, str)
+             and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/@+\-]{0,199}', raw_model) else None)
+    is_priority = bool(stats.get('service_tier_source') == 'agent_config' and stats.get('service_tier') == 'priority')
+    counts = {}
     for key in ('tools', 'skills'):
-        value = stats.get(key)
-        if key in shown and isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 10000:
-            rendered.append(f'{icon(config, key)} {value} {key}')
+        val = stats.get(key)
+        counts[key] = val if isinstance(val, int) and not isinstance(val, bool) and 1 <= val <= 10000 else 0
     identifier, url = data.get('issue_identifier'), data.get('issue_url')
+    valid_issue = None
     if isinstance(identifier, str) and re.fullmatch(r'[A-Z][A-Z0-9]{0,31}-[1-9][0-9]{0,15}', identifier) and isinstance(url, str):
         target = urllib.parse.urlsplit(url)
         if (target.scheme == 'https' and target.hostname and not target.username and not target.password
                 and not target.query and not target.fragment and not re.search(r'[\s<>|\\]', url)
                 and re.fullmatch(r'/[a-z0-9]+(?:-[a-z0-9]+)*/issues/' + re.escape(issue_id), target.path)):
-            rendered.append(f'{icon(config, "multica")} <{url}|{identifier}>')
+            valid_issue = (identifier, url)
+    return {
+        'run_id': data.get('run_id'),
+        'duration_seconds': duration_seconds,
+        'duration': duration,
+        'model': model,
+        'is_priority': is_priority,
+        'tools': counts['tools'],
+        'skills': counts['skills'],
+        'issue_identifier': valid_issue[0] if valid_issue else None,
+        'issue_url': valid_issue[1] if valid_issue else None,
+    }
+
+
+def format_run_statistics(ctx, config=None, action_note=None, channel_id=None):
+    if not ctx:
+        return None
+    config = config or {}
+    shown = footer_stats(config)
+    rendered = []
+    if ctx['duration'] and 'time' in shown:
+        rendered.append(icon(config, 'time') + ' ' + ctx['duration'])
+    show_real = should_show_model(config, channel_id) and bool(ctx['model'])
+    fast = ' ⚡ Fast' if ctx['is_priority'] else ''
+    seed = ctx['run_id'] or 'default'
+    note_text = action_note if action_note is not None else default_note(config, seed)
+    if show_real:
+        rendered.append(icon(config, 'model') + ' ' + model_alias(config, ctx['model']) + fast)
+    if note_text:
+        suffix = '' if show_real else (fast if 'model' in shown else '')
+        rendered.append((note_text + suffix) if show_real else icon(config, 'model') + ' ' + note_text + suffix)
+    elif 'model' in shown and ctx['model']:
+        if show_real:
+            if config.get('modelLabel') is not None:
+                rendered.append(model_label(config, model_alias(config, ctx['model']), seed))
+        else:
+            label = model_label(config, model_alias(config, ctx['model']), seed)
+            rendered.append(icon(config, 'model') + ' ' + label + fast)
+    for key in ('tools', 'skills'):
+        if key in shown and ctx[key] > 0:
+            rendered.append(f'{icon(config, key)} {ctx[key]} {key}')
+    if ctx['issue_identifier'] and ctx['issue_url']:
+        rendered.append(f'{icon(config, "multica")} <{ctx["issue_url"]}|{ctx["issue_identifier"]}>')
     return ' · '.join(rendered) or None
+
+
+def run_statistics(path, issue_id, task_id=None, config=None, action_note=None, channel_id=None):
+    ctx = parse_run_context(path, issue_id, task_id)
+    return format_run_statistics(ctx, config=config, action_note=action_note, channel_id=channel_id)
+
+
+def render_inline_footer(config, envelope, run_context=None, action_note=None, has_github=False):
+    name = validate_display_name(config)
+    shown = footer_stats(config)
+    channel_id = (envelope.get('eventPayload') or {}).get('channelId')
+    ctx = run_context if isinstance(run_context, dict) else None
+    is_short_chat = (
+        compact_short_chat(config)
+        and not has_github
+        and ctx is not None
+        and ctx['tools'] == 0
+        and not ('skills' in shown and ctx['skills'] > 0)
+        and ctx['duration_seconds'] is not None
+        and ctx['duration_seconds'] < 25
+    )
+    if ctx and ctx['model']:
+        model, is_priority = ctx['model'], ctx['is_priority']
+    else:
+        model, is_priority = snapshot_model_info(config, envelope)
+    seed = (ctx['run_id'] if ctx and ctx.get('run_id') else None) \
+        or (envelope.get('eventPayload') or {}).get('messageTs') \
+        or (envelope.get('replyContext') or {}).get('agentId') or model or 'default'
+
+    parts = [name]
+    if ctx and ctx['duration'] and 'time' in shown and not is_short_chat:
+        parts.append(ctx['duration'])
+    show_real = should_show_model(config, channel_id) and bool(model)
+    fast = ' ⚡ Fast' if is_priority else ''
+    if show_real:
+        parts.append(model_alias(config, model) + fast)
+    note_text = action_note if action_note is not None else default_note(config, seed)
+    if note_text:
+        parts.append(note_text + ('' if show_real else (fast if 'model' in shown else '')))
+    elif 'model' in shown:
+        if config.get('modelLabel') is not None:
+            resolved_model = model_alias(config, model) if model else ''
+            parts.append(model_label(config, resolved_model, seed) + ('' if show_real else fast))
+        elif model and not show_real:
+            parts.append(model_alias(config, model) + fast)
+    if ctx:
+        for key in ('tools', 'skills'):
+            if key in shown and ctx[key] > 0:
+                parts.append(f'{ctx[key]} {key}')
+        if ctx['issue_identifier'] and ctx['issue_url']:
+            if is_short_chat:
+                parts.append(f'<{ctx["issue_url"]}|{icon(config, "multica")}>')
+            else:
+                parts.append(f'<{ctx["issue_url"]}|{ctx["issue_identifier"]}>')
+    return ' · '.join(parts)
+
+
+def truncate_branch(branch, max_len=MAX_INLINE_BRANCH_LEN):
+    return branch if len(branch) <= max_len else branch[:max_len - 1] + '…'
 
 
 def github_footers(path, config=None):
     if not path:
         return []
     data = json.loads(Path(path).read_text())
-    if not isinstance(data, dict) or data.get('version') != 1 or not isinstance(data.get('pullRequests'), list):
+    version = data.get('version') if isinstance(data, dict) else None
+    if (not isinstance(data, dict) or isinstance(version, bool) or version != 1
+            or not isinstance(data.get('pullRequests'), list)):
         raise ValueError('invalid_github_context')
-    branches = data.get('branches', [])
-    if not isinstance(branches, list) or len(data['pullRequests']) + len(branches) > 5:
+    raw_branches = data.get('branches')
+    branches = [] if raw_branches is None else raw_branches
+    if not isinstance(branches, list) or len(data['pullRequests']) + len(branches) > 20:
         raise ValueError('invalid_github_context')
-    rows, seen = [], set()
+    cfg = config or {}
+    inline = footer_layout(cfg) == 'inline'
+    parsed_prs, seen = [], set()
     for item in data['pullRequests']:
         if not isinstance(item, dict):
             raise ValueError('invalid_github_context')
         repository, branch, number, url = (item.get(key) for key in ('repository', 'branch', 'number', 'url'))
-        if (not isinstance(repository, str) or not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repository)
-                or not isinstance(branch, str) or not 1 <= len(branch) <= 200 or re.search(r'[\r\n`<>]', branch)
+        raw_state = item.get('state')
+        if raw_state is None:
+            pr_state = 'open'
+        elif isinstance(raw_state, str) and raw_state.strip().lower() in PR_STATE_SUFFIX:
+            pr_state = raw_state.strip().lower()
+        else:
+            raise ValueError('invalid_github_context')
+        branch_valid = (branch is None or (isinstance(branch, str) and bool(branch.strip())
+                                           and 1 <= len(branch) <= 200 and not re.search(r'[\r\n`<>]', branch)))
+        repo_valid = (isinstance(repository, str) and len(repository) <= 140
+                      and bool(re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repository))
+                      and not any(seg in ('.', '..') for seg in repository.split('/', 1)))
+        if (not repo_valid or not branch_valid
                 or not isinstance(number, int) or isinstance(number, bool) or number < 1
                 or url != f'https://github.com/{repository}/pull/{number}'):
             raise ValueError('invalid_github_context')
         if url in seen:
             continue
         seen.add(url)
-        repo = repository.split('/', 1)[1]
-        branch = branch.replace('&', '&amp;')
-        rows.append(f'{icon(config or {}, "github")} {repo} · `{branch}` · <{url}|PR #{number}>')
-    branch_keys = set()
+        parsed_prs.append({'repository': repository, 'repo': repository.split('/', 1)[1],
+                           'branch': branch, 'number': number, 'url': url, 'state': pr_state})
+    parsed_branches, branch_keys = [], set()
     for item in branches:
         if not isinstance(item, dict):
             raise ValueError('invalid_github_context')
         repository, branch = item.get('repository'), item.get('branch')
-        if (not isinstance(repository, str) or not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repository)
-                or not isinstance(branch, str) or not 1 <= len(branch) <= 200 or re.search(r'[\r\n`<>]', branch)):
+        repo_valid = (isinstance(repository, str) and len(repository) <= 140
+                      and bool(re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repository))
+                      and not any(seg in ('.', '..') for seg in repository.split('/', 1)))
+        if (not repo_valid
+                or not isinstance(branch, str) or not branch.strip() or not 1 <= len(branch) <= 200
+                or re.search(r'[\r\n`<>]', branch)):
             raise ValueError('invalid_github_context')
         key = (repository, branch)
-        if key in branch_keys or any(x['repository'] == repository and x['branch'] == branch for x in data['pullRequests']):
+        if key in branch_keys or any(x['repository'] == repository and x.get('branch') == branch for x in parsed_prs):
             continue
         branch_keys.add(key)
-        rows.append(f'{icon(config or {}, "github")} {repository.split("/", 1)[1]} · `{branch.replace("&", "&amp;")}`')
+        parsed_branches.append({'repo': repository.split('/', 1)[1], 'branch': branch})
+    if len(parsed_prs) + len(parsed_branches) > MAX_GITHUB_ITEMS:
+        raise ValueError('invalid_github_context')
+
+    gh_icon = icon(cfg, 'github')
+    if inline:
+        groups = {}
+        for pr in parsed_prs:
+            groups.setdefault(pr['repository'], []).append(pr)
+        chunks = []
+        for items in groups.values():
+            nums = ' '.join(f'<{pr["url"]}|#{pr["number"]}>{PR_STATE_SUFFIX[pr["state"]]}' for pr in items)
+            chunks.append(f'{items[0]["repo"]} {nums}')
+        for br in parsed_branches:
+            safe_branch = truncate_branch(br['branch']).replace('&', '&amp;')
+            chunks.append(f'{br["repo"]} `{safe_branch}`')
+        return [f'{gh_icon} ' + ' · '.join(chunks)] if chunks else []
+
+    rows = []
+    for pr in parsed_prs:
+        suffix = PR_STATE_SUFFIX[pr['state']]
+        if pr['branch']:
+            safe_branch = pr['branch'].replace('&', '&amp;')
+            rows.append(f'{gh_icon} {pr["repo"]} · `{safe_branch}` · <{pr["url"]}|PR #{pr["number"]}>{suffix}')
+        else:
+            rows.append(f'{gh_icon} {pr["repo"]} · <{pr["url"]}|PR #{pr["number"]}>{suffix}')
+    for br in parsed_branches:
+        safe_branch = br['branch'].replace('&', '&amp;')
+        rows.append(f'{gh_icon} {br["repo"]} · `{safe_branch}`')
     return rows
 
 
 MARKDOWN_BLOCK_LIMIT = 12000
 
 
-def render_reply(config, envelope, text, delivery_block_id=None, statistics=None, github_rows=None):
+def render_reply(config, envelope, text, delivery_block_id=None, statistics=None, github_rows=None,
+                 run_context=None, action_note=None):
     event = envelope['eventPayload']
     if event.get('teamId') != config['teamId'] or not re.fullmatch(r'[CDG][A-Z0-9]+', event.get('channelId', '')):
         raise ValueError('invalid_reply_scope')
     if not re.fullmatch(r'\d+\.\d{1,6}', event.get('threadTs', '')):
         raise ValueError('invalid_thread')
-    footer = footer_for(config, {} if statistics else envelope)
+    note = normalize_action_note(action_note)
+    inline = footer_layout(config) == 'inline'
     body = text.strip()
+    display_name = validate_display_name(config)
     # Strip only an explicit attribution prefix, not a name in ordinary prose.
-    body = re.sub(r'^\s*' + re.escape(config['displayName']) + r'\s*[:：]\s*', '', body, count=1).strip()
+    body = re.sub(r'^\s*' + re.escape(display_name) + r'\s*[:：]\s*', '', body, count=1).strip()
     if not body or len(body) > 35000:
         raise ValueError('invalid_reply_length')
     if len(body) <= MARKDOWN_BLOCK_LIMIT:
@@ -199,7 +453,13 @@ def render_reply(config, envelope, text, delivery_block_id=None, statistics=None
     else:
         # Slack caps markdown blocks at 12,000 characters per message; longer bodies fall back to mrkdwn sections.
         blocks = [{'type': 'section', 'text': {'type': 'mrkdwn', 'text': body[i:i + 3000]}} for i in range(0, len(body), 3000)]
-    context_lines = [line for line in [statistics, *(github_rows or []), footer] if line]
+    if inline:
+        footer = render_inline_footer(config, envelope, run_context=run_context, action_note=note,
+                                      has_github=bool(github_rows))
+        context_lines = [line for line in [*(github_rows or []), footer] if line]
+    else:
+        footer = footer_for(config, {} if statistics else envelope, action_note=None if statistics else note)
+        context_lines = [line for line in [statistics, *(github_rows or []), footer] if line]
     for line in context_lines[:-1]:
         blocks.append({'type': 'context', 'elements': [{'type': 'mrkdwn', 'text': line}]})
     context = {'type': 'context', 'elements': [{'type': 'mrkdwn', 'text': context_lines[-1]}]}
@@ -1151,6 +1411,7 @@ def main(argv=None, opener=urllib.request.urlopen, runner=subprocess.run):
     action.add_argument('--progress', help='Post or update a transient single-line progress status deleted before final reply')
     parser.add_argument('--run-context-file')
     parser.add_argument('--github-context-file')
+    parser.add_argument('--note', help='Short post-run tool-call receipt for the footer (falls back to defaultNotes when omitted)')
     parser.add_argument('--deliver-task-attachments', action='store_true')
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--wakeup-run', action='store_true', help='Use the current verified scheduled run as a distinct delivery occurrence')
@@ -1161,6 +1422,9 @@ def main(argv=None, opener=urllib.request.urlopen, runner=subprocess.run):
     args = parser.parse_args(argv)
     if args.ack_thread_ts is not None and not re.fullmatch(r'\d+\.\d{1,6}', args.ack_thread_ts):
         raise ValueError('invalid_ack_thread_ts')
+    if args.note is not None and not args.text_file:
+        raise ValueError('invalid_cleanup_arguments' if args.clear_start_reaction else 'invalid_note_arguments')
+    action_note = normalize_action_note(args.note)
     config_path = Path(args.config)
     config = json.loads(config_path.read_text())
     occurrence, source_kind, collected_context, supplement_ids = None, 'relay', None, []
@@ -1284,17 +1548,23 @@ def main(argv=None, opener=urllib.request.urlopen, runner=subprocess.run):
         print(json.dumps(progress_result, ensure_ascii=False))
         return
     block_id = 'relay-delivery-' + identity
+    inline = footer_layout(config) == 'inline'
+    channel_id = (envelope.get('eventPayload') or {}).get('channelId')
+    run_ctx = None
     try:
-        stats = run_statistics(args.run_context_file, args.issue_id, os.environ.get('MULTICA_TASK_ID'), config)
+        run_ctx = parse_run_context(args.run_context_file, args.issue_id, os.environ.get('MULTICA_TASK_ID'))
     except (ValueError, OSError):
         if not collected_context:
             raise
-        stats = None  # Self-collected statistics are best effort; the reply still goes out.
+        run_ctx = None  # Self-collected statistics are best effort; the reply still goes out.
     finally:
         if collected_context:
             shutil.rmtree(Path(collected_context).parent, ignore_errors=True)
+    # Format stacked stats outside the best-effort block so invalid config errors always surface.
+    stats = None if inline else format_run_statistics(run_ctx, config=config, action_note=action_note, channel_id=channel_id)
     github_rows = github_footers(args.github_context_file, config)
-    payload = render_reply(config, envelope, Path(args.text_file).read_text(), block_id, stats, github_rows)
+    payload = render_reply(config, envelope, Path(args.text_file).read_text(), block_id,
+                           stats, github_rows, run_context=run_ctx, action_note=action_note)
     attachments = None
     if args.deliver_task_attachments:
         attachments = task_attachments(config, args.issue_id, os.environ.get('MULTICA_TASK_ID'), runner)
