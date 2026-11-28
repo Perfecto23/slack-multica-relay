@@ -159,7 +159,7 @@ pnpm test   # Vitest + Python unittest
 pnpm lint   # TypeScript typecheck
 ```
 
-测试覆盖签名、准入、免 `@` 续聊与热窗/自聊豁免、Deferred Steer、QStash 投影、v7 现场上下文与目录缓存、缓存丢失和乱序恢复、失败不推进游标边界、历史 `v1..v6` 兼容、附件引用、footer 与 `modelLabel` 兜底，以及本地 delivery ledger 的结果不明和并发边界。Worker 相关改动另运行 `pnpm build:cf` 检查部署包。
+测试覆盖签名、准入、免 `@` 续聊与热窗/自聊豁免、Deferred Steer、QStash 投影、v7 现场上下文与目录缓存、缓存丢失和乱序恢复、失败不推进游标边界、历史 `v1..v6` 兼容、附件引用、动作收据 footer 与 `defaultNotes` 兜底，以及本地 delivery ledger 的结果不明和并发边界。Worker 相关改动另运行 `pnpm build:cf` 检查部署包。
 
 离线测试证明代码合同，不证明实际 deployment、Agent execution 或 Slack 用户可见回复。真实发布验收必须使用授权测试频道逐阶段回读。
 

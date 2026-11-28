@@ -166,18 +166,18 @@ class ReplyTests(unittest.TestCase):
         github = {'version': 1, 'pullRequests': [{
             'repository': 'example/app', 'branch': 'feature/calendar',
             'number': 123, 'url': 'https://github.com/example/app/pull/123'}]}
+        cfg = {**CONFIG, 'footerStats': ['time', 'model', 'tools', 'skills']}
         with tempfile.TemporaryDirectory() as directory:
             run_path, github_path = Path(directory) / 'run.json', Path(directory) / 'github.json'
             run_path.write_text(json.dumps(context)); github_path.write_text(json.dumps(github))
-            stats = reply.run_statistics(run_path, 'I1', 'R1')
-            rows = reply.github_footers(github_path)
-        result = reply.render_reply(CONFIG, {'eventPayload': EVENT}, 'approved', statistics=stats, github_rows=rows)
-        self.assertEqual(result['blocks'][-3]['elements'][0]['text'],
-                         '⏱️ 3m 07s · 🤖 gpt-6-astra · 🔧 18 tools · 🪄 1 skills · ↗️ <https://multica.example/demo/issues/I1|DEMO-12>')
+            run_ctx = reply.parse_run_context(run_path, 'I1', 'R1')
+            rows = reply.github_footers(github_path, cfg)
+        result = reply.render_reply(cfg, {'eventPayload': EVENT}, 'approved', github_rows=rows, run_context=run_ctx)
         self.assertEqual(result['blocks'][-2]['elements'][0]['text'],
-                         '🔗 app · `feature/calendar` · <https://github.com/example/app/pull/123|PR #123>')
-        self.assertEqual(result['blocks'][-1]['elements'][0]['text'], '🤖 Example')
-        self.assertIn('PR #123', result['text'])
+                         '🔗 app <https://github.com/example/app/pull/123|#123>')
+        self.assertEqual(result['blocks'][-1]['elements'][0]['text'],
+                         '🤖 Example · 3m 07s · gpt-6-astra · 18 tools · 1 skills · <https://multica.example/demo/issues/I1|DEMO-12>')
+        self.assertIn('#123', result['text'])
 
     def test_footer_stats_limits_rendered_statistics(self):
         context = {'version': 1, 'issue_id': 'I1', 'run_id': 'R1', 'statistics': {
@@ -186,27 +186,37 @@ class ReplyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'run.json'
             path.write_text(json.dumps(context))
-            stats = reply.run_statistics(path, 'I1', 'R1', {'footerStats': ['time', 'model']})
-            self.assertEqual(stats, '⏱️ 3m 07s · 🤖 gpt-6-astra')
-            with self.assertRaisesRegex(ValueError, 'invalid_footer_stats'):
-                reply.run_statistics(path, 'I1', 'R1', {'footerStats': ['cost']})
+            ctx = reply.parse_run_context(path, 'I1', 'R1')
+        self.assertEqual(reply.render_footer(CONFIG, {'eventPayload': EVENT}, ctx), '🤖 Example · 3m 07s')
+        self.assertEqual(
+            reply.render_footer({**CONFIG, 'footerStats': ['time', 'model']}, {'eventPayload': EVENT}, ctx),
+            '🤖 Example · 3m 07s · gpt-6-astra',
+        )
+        with self.assertRaisesRegex(ValueError, 'invalid_footer_stats'):
+            reply.render_footer({**CONFIG, 'footerStats': ['cost']}, {'eventPayload': EVENT}, ctx)
 
-    def test_model_label_replaces_model_name_for_any_model(self):
+    def test_default_notes_is_independent_of_model_display(self):
         context = {'version': 1, 'issue_id': 'I1', 'run_id': 'R1', 'statistics': {
             'duration_seconds': 90, 'model': 'group/smart-router', 'model_source': 'agent_config',
             'service_tier': 'priority', 'service_tier_source': 'agent_config'}}
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'run.json'
             path.write_text(json.dumps(context))
-            stats = reply.run_statistics(path, 'I1', 'R1', {'modelLabel': '脑子在线'})
-            self.assertEqual(stats, '⏱️ 1m 30s · 🤖 脑子在线 ⚡ Fast')
-            pool = ['甲', '乙', '丙']
-            first = reply.run_statistics(path, 'I1', 'R1', {'modelLabel': pool})
-            self.assertIn(first.split(' · ')[1].split()[1], pool)
-            self.assertEqual(first, reply.run_statistics(path, 'I1', 'R1', {'modelLabel': pool}))
-            self.assertEqual(reply.run_statistics(path, 'I1', 'R1', {}), '⏱️ 1m 30s · 🤖 group/smart-router ⚡ Fast')
-            with self.assertRaisesRegex(ValueError, 'invalid_model_label'):
-                reply.run_statistics(path, 'I1', 'R1', {'modelLabel': '<!here>'})
+            ctx = reply.parse_run_context(path, 'I1', 'R1')
+        self.assertEqual(
+            reply.render_footer({**CONFIG, 'defaultNotes': '脑子在线'}, {'eventPayload': EVENT}, ctx),
+            '🤖 Example · 1m 30s · 脑子在线',
+        )
+        pool = ['甲', '乙', '丙']
+        first = reply.render_footer({**CONFIG, 'defaultNotes': pool}, {'eventPayload': EVENT}, ctx)
+        self.assertIn(first.split(' · ')[-1], pool)
+        self.assertEqual(first, reply.render_footer({**CONFIG, 'defaultNotes': pool}, {'eventPayload': EVENT}, ctx))
+        self.assertEqual(
+            reply.render_footer({**CONFIG, 'footerStats': ['time', 'model']}, {'eventPayload': EVENT}, ctx),
+            '🤖 Example · 1m 30s · group/smart-router ⚡ Fast',
+        )
+        with self.assertRaisesRegex(ValueError, 'invalid_default_notes'):
+            reply.render_footer({**CONFIG, 'defaultNotes': '<!here>'}, {'eventPayload': EVENT}, ctx)
 
     def test_private_icons_and_verified_branch_without_pr_render_once(self):
         config = {**CONFIG, 'icons': {'github': ':custom_github:'}}
@@ -218,9 +228,9 @@ class ReplyTests(unittest.TestCase):
             path.write_text(json.dumps(github))
             rows = reply.github_footers(path, config)
         result = reply.render_reply(config, {'eventPayload': EVENT}, 'branch ready', github_rows=rows)
-        self.assertEqual(rows, [':custom_github: repo · `feature/a&amp;b`'])
+        self.assertEqual(rows, [':custom_github: repo `feature/a&amp;b`'])
         self.assertIn(rows[0], result['text'])
-        self.assertNotIn('PR #', result['text'])
+        self.assertNotIn('#', result['text'])
 
     def test_foreign_issue_link_is_omitted_without_losing_statistics(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -228,8 +238,9 @@ class ReplyTests(unittest.TestCase):
             path.write_text(json.dumps({'version': 1, 'issue_id': 'I1', 'run_id': 'R1',
                 'issue_identifier': 'DEMO-12', 'issue_url': 'https://multica.example/demo/issues/OTHER',
                 'statistics': {'tools': 2}}))
-            footer = reply.run_statistics(path, 'I1', 'R1')
-        self.assertEqual(footer, '🔧 2 tools')
+            ctx = reply.parse_run_context(path, 'I1', 'R1')
+        footer = reply.render_footer({**CONFIG, 'footerStats': ['tools']}, {'eventPayload': EVENT}, ctx)
+        self.assertEqual(footer, '🤖 Example · 2 tools')
 
     def test_rejects_unscoped_run_context_and_mismatched_github_link(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -239,10 +250,10 @@ class ReplyTests(unittest.TestCase):
                 'repository': 'owner/repo', 'branch': 'feature', 'number': 1,
                 'url': 'https://github.com/other/repo/pull/1'}]}))
             with self.assertRaisesRegex(ValueError, 'invalid_run_context'):
-                reply.run_statistics(run_path, 'I1')
+                reply.parse_run_context(run_path, 'I1')
             run_path.write_text(json.dumps({'version': 1, 'issue_id': 'I1', 'run_id': 'other', 'statistics': {}}))
             with self.assertRaisesRegex(ValueError, 'invalid_run_context'):
-                reply.run_statistics(run_path, 'I1', 'R1')
+                reply.parse_run_context(run_path, 'I1', 'R1')
             with self.assertRaisesRegex(ValueError, 'invalid_github_context'):
                 reply.github_footers(github_path)
 
@@ -263,18 +274,21 @@ class ReplyTests(unittest.TestCase):
         self.assertEqual(result['blocks'][0]['text'], 'hello')
         result = reply.render_reply({**CONFIG, 'displayName': 'Changed'}, {'eventPayload': EVENT}, 'Changed the plan')
         self.assertEqual(result['blocks'][0]['text'], 'Changed the plan')
-        for invalid in (None, '', 'a' * 65, '<@U123>', '\n'):
+        for invalid in (None, '', '   ', 'a' * 65, '<@U123>', '\n'):
             with self.assertRaises(ValueError):
                 reply.render_reply({**CONFIG, 'displayName': invalid}, {'eventPayload': EVENT}, 'hello')
 
-    def test_only_valid_snapshot_adds_model_and_fast(self):
+    def test_only_valid_snapshot_adds_model_and_fast_when_model_stat_enabled(self):
         snapshot = {'type': 'slack_reply_context', 'source': 'agent_config', 'status': 'available', 'agentId': 'A1', 'model': 'model-test', 'serviceTier': 'priority'}
         envelope = {'eventPayload': EVENT, 'replyContext': snapshot}
-        self.assertEqual(reply.footer_for(CONFIG, envelope), '🤖 Example · 配置模型：model-test · ⚡ Fast')
+        cfg_model = {**CONFIG, 'footerStats': ['time', 'model']}
+        self.assertEqual(reply.render_footer(cfg_model, envelope), '🤖 Example · model-test ⚡ Fast')
+        # Default footerStats=('time',) never exposes the model snapshot.
+        self.assertEqual(reply.render_footer(CONFIG, envelope), '🤖 Example')
         snapshot['serviceTier'] = None
-        self.assertNotIn('Fast', reply.footer_for(CONFIG, envelope))
+        self.assertNotIn('Fast', reply.render_footer(cfg_model, envelope))
         snapshot['agentId'] = 'wrong'
-        self.assertEqual(reply.footer_for(CONFIG, envelope), '🤖 Example')
+        self.assertEqual(reply.render_footer(cfg_model, envelope), '🤖 Example')
 
     def test_legacy_prefix_does_not_duplicate_and_quoted_body_survives(self):
         result = reply.render_reply(CONFIG, {'eventPayload': EVENT}, '🤖 Example：正文里引用 🤖 Example 不应被删除')
@@ -1196,21 +1210,23 @@ class TeamReplyTests(unittest.TestCase):
             self.source({**migrated, 'threadScopeId': 'other'}, 'agent', 'A1')
 
     def test_members_share_a_ledger_scope_and_team_hides_old_agent_snapshot(self):
-        config = self.config()
+        config = {**self.config(), 'footerStats': ['time', 'model']}
         self.assertEqual(reply.delivery_identity(config, 'I1', None),
                          reply.delivery_identity({**config, 'agentId': 'another-member'}, 'I1', None))
         envelope = {'replyContext': {'type': 'slack_reply_context', 'source': 'agent_config',
                     'status': 'available', 'agentId': 'A1', 'model': 'old-model'}}
-        self.assertEqual(reply.footer_for(config, envelope), CONFIG['displayName'])
+        self.assertEqual(reply.render_footer(config, envelope), CONFIG['displayName'])
 
     def test_fast_marker_uses_verified_tier_with_current_model(self):
+        cfg = {**CONFIG, 'footerStats': ['time', 'model']}
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'stats.json'
             for tier, source, fast in [('priority', 'agent_config', True), ('default', 'agent_config', False),
                                        ('priority', None, False), ('unknown', 'agent_config', False)]:
                 path.write_text(json.dumps({'version': 1, 'issue_id': 'I1', 'run_id': 'R1', 'statistics': {
                     'model': 'model', 'model_source': 'agent_config', 'service_tier': tier, 'service_tier_source': source}}))
-                self.assertEqual('⚡ Fast' in reply.run_statistics(path, 'I1', 'R1'), fast)
+                ctx = reply.parse_run_context(path, 'I1', 'R1')
+                self.assertEqual('⚡ Fast' in reply.render_footer(cfg, {'eventPayload': EVENT}, ctx), fast)
 
 
 class InterimAndSteerSupplementTests(unittest.TestCase):
@@ -1558,27 +1574,24 @@ class InterimAndSteerSupplementTests(unittest.TestCase):
                 self.assertEqual(res['reason'], 'message_not_found')
                 self.assertIn(('120.000001', 'bug_eyes'), removed)
 
-    def test_footer_for_respects_model_label_and_footer_stats_on_fallback(self):
+    def test_render_footer_never_leaks_model_when_excluded_and_progress_stays_clean(self):
         snapshot = {
             'type': 'slack_reply_context', 'source': 'agent_config',
             'status': 'available', 'agentId': 'A1', 'model': 'gemini-4-hydrogen-medium',
             'serviceTier': None,
         }
         envelope = {'eventPayload': EVENT, 'replyContext': snapshot}
-        cfg_labeled = {
+        cfg_notes = {
             **CONFIG,
-            'icons': {'model': ':bot:'},
-            'modelLabel': ['脑子在线', '小 p 的脑子'],
-            'footerStats': ['time', 'model'],
+            'defaultNotes': ['脑子在线', '小 P 的脑子'],
+            'footerStats': ['time'],
         }
-        footer = reply.footer_for(cfg_labeled, envelope)
+        footer = reply.render_footer(cfg_notes, envelope)
         self.assertNotIn('gemini-4-hydrogen-medium', footer)
-        self.assertNotIn('配置模型', footer)
-        self.assertIn(':bot:', footer)
-        self.assertTrue(any(label in footer for label in cfg_labeled['modelLabel']))
-        # When 'model' is excluded from footerStats, omit model completely.
-        cfg_no_model = {**CONFIG, 'footerStats': ['time']}
-        self.assertEqual(reply.footer_for(cfg_no_model, envelope), CONFIG['displayName'])
+        self.assertTrue(any(label in footer for label in cfg_notes['defaultNotes']))
+        # Progress card uses only displayName and never appends defaultNotes.
+        progress = reply.render_progress_payload(cfg_notes, envelope, '正在查日志', 'relay-progress-1')
+        self.assertEqual(progress['blocks'][-1]['elements'][0]['text'], CONFIG['displayName'])
 
     def test_progress_card_shared_across_delegated_runs_on_same_issue(self):
         run1 = '11111111-1111-4111-8111-111111111111'
@@ -1737,7 +1750,6 @@ class ActionReceiptFooterTests(unittest.TestCase):
     base_cfg = {
         **CONFIG,
         'displayName': ':bot: 小 P',
-        'footerLayout': 'inline',
         'footerStats': ['time'],
         'icons': {'github': ':gh:', 'multica': ':mc:'},
         'defaultNotes': ['脑子在线', '边摸鱼边想的'],
@@ -1912,7 +1924,7 @@ class ActionReceiptFooterTests(unittest.TestCase):
                 },
             }
             run_ctx = reply.parse_run_context(self.write_json(directory, 'run.json', run_data), 'I1', 'R_FAST')
-            # Group channel with 'model' off: no ⚡ Fast and no model; with 'model' on: note gets ⚡ Fast.
+            # Group channel with 'model' off: no model and no ⚡ Fast; with 'model' on: shows aliased model ⚡ Fast once.
             res_group = reply.render_reply(self.base_cfg, {'eventPayload': EVENT}, 'ok',
                                            run_context=run_ctx, action_note='翻了日志')
             group_footer = res_group['blocks'][-1]['elements'][0]['text']
@@ -1922,7 +1934,7 @@ class ActionReceiptFooterTests(unittest.TestCase):
             res_group_model = reply.render_reply({**self.base_cfg, 'footerStats': ['time', 'model']},
                                                  {'eventPayload': EVENT}, 'ok',
                                                  run_context=run_ctx, action_note='翻了日志')
-            self.assertIn('翻了日志 ⚡ Fast', res_group_model['blocks'][-1]['elements'][0]['text'])
+            self.assertIn('Gemini 4 ⚡ Fast · 翻了日志', res_group_model['blocks'][-1]['elements'][0]['text'])
             # Self-DM channel: model alias carries ⚡ Fast once, note does not duplicate it.
             res_dm = reply.render_reply(self.base_cfg, {'eventPayload': {**EVENT, 'channelId': 'D09SELF01'}},
                                         'ok', run_context=run_ctx, action_note='翻了日志')
@@ -1935,7 +1947,7 @@ class ActionReceiptFooterTests(unittest.TestCase):
             self.assertIn('0s', res_skills['blocks'][-1]['elements'][0]['text'])
             self.assertIn('1 skills', res_skills['blocks'][-1]['elements'][0]['text'])
 
-            # 3. Stacked mode with self-collected context still surfaces invalid config errors.
+            # 3. Self-collected context still surfaces invalid config errors.
             bad_cfg_path = self.write_json(directory, 'bad_cfg.json', {
                 **CONFIG, 'workspaceId': 'W1', 'projectId': 'P1',
                 'serverUrl': 'https://multica.test', 'showModelChannels': ['bad-chan'],
@@ -1967,8 +1979,6 @@ class ActionReceiptFooterTests(unittest.TestCase):
             })
             with self.assertRaisesRegex(ValueError, 'invalid_github_context'):
                 reply.github_footers(bad_gh, self.base_cfg)
-        with self.assertRaisesRegex(ValueError, 'invalid_footer_layout'):
-            reply.footer_layout({'footerLayout': 'grid'})
         with self.assertRaisesRegex(ValueError, 'invalid_show_model_channels'):
             reply.should_show_model({'showModelChannels': ['not-a-channel']}, 'C1')
         with self.assertRaisesRegex(ValueError, 'invalid_model_aliases'):

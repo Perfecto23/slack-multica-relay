@@ -176,9 +176,8 @@ footer appearance 每次发送时都从私有配置读取。`displayName` 是完
   "styleGuide": "/path/to/private/communication/SKILL.md",
   "emojiGuide": "/path/to/private/emoji/favorites.md",
   "emojiCatalog": "/path/to/private/emoji/catalog.json",
-  "footerLayout": "inline",
   "compactShortChat": true,
-  "icons": {"time": "⏱️", "model": "🤖", "tools": "🔧", "skills": "🪄", "github": "🔗", "multica": "↗️"},
+  "icons": {"github": "🔗", "multica": "↗️"},
   "footerStats": ["time"],
   "defaultNotes": ["脑子在线", "现想的"],
   "modelAliases": {"gemini-4-hydrogen-medium": "Gemini 4"},
@@ -186,13 +185,13 @@ footer appearance 每次发送时都从私有配置读取。`displayName` 是完
 }
 ```
 
-这些是附加字段，保留原 JSON 的 `displayName`、`agentId`、`workspaceId`、`projectId`、`teamId`、`serverUrl`。图标可使用当前 workspace 已确认存在的 shortcode。`footerLayout` 支持 `stacked`（默认，三段分行）和 `inline`（动作收据单行底栏 + 上方同仓归并 PR 行，共 1–2 行）。`footerStats` 列出要显示的统计项（可选 `time`、`model`、`tools`、`skills`，默认四项全显示）；例如仅填 `["time"]` 时只统计耗时，不展示模型、tools 和 skills。回复时 Agent 可通过 `--note` 传入一句简短纯文本工具动作收据（≤ 36 字符，过滤换行、mention 和 URL），未传时回退到 `defaultNotes`（填字符串固定显示，填数组按 run ID 稳定选一条；与是否展示模型完全解耦，旧字段 `modelLabel` 仍向后兼容）。如需露出真实模型简称，可配置 `modelAliases` 并在 `footerStats` 中启用 `"model"` 或通过 `showModelChannels` 指定频道（如 `["D0123456789"]` 或 `["all"]`）；`compactShortChat`（`inline` 模式默认 `true`）在无 PR/分支、0 工具调用且耗时 `< 25s` 时省略耗时并把工单链接收成图标。未指定个人风格时使用通用回复风格；表情库不全量进入每次模型输入。
+这些是附加字段，保留原 JSON 的 `displayName`、`agentId`、`workspaceId`、`projectId`、`teamId`、`serverUrl`。图标可使用当前 workspace 已确认存在的 shortcode。Footer 固定采用 1–2 行动作收据布局（上方可选同仓归并 PR/分支行 + 下方 `署名 · 耗时 · [模型] · 动作收据 · 工单号`）。`footerStats` 默认 `["time"]`（可选追加 `model`、`tools`、`skills`）。回复时 Agent 可通过 `--note` 传入一句简短纯文本工具动作收据（≤ 36 字符，过滤换行、mention 和 URL），未传时回退到 `defaultNotes`（填字符串固定显示，填数组按 run ID 稳定选一条；与模型展示完全独立）。如需露出真实模型简称，可配置 `modelAliases` 并在 `footerStats` 启用 `"model"` 或通过 `showModelChannels` 指定频道（如 `["D0123456789"]` 或 `["all"]`）；`compactShortChat`（默认 `true`）在无 PR/分支、0 工具调用且耗时 `< 25s` 时省略耗时并把工单链接收成图标。未指定个人风格时使用通用回复风格；表情库不全量进入每次模型输入。
 
 可选的 `ownerMulticaUserId` 填 owner 的 Multica user UUID（评论的 `author_id`）。配置后，owner 在 Relay Issue 上直接写的 Multica 评论可以作为 `--comment-id` 来源：回复发到 Issue 描述记录的原 Slack 线程，每条评论单独去重。其他作者、Agent 评论和非 Relay Issue 仍返回 `invalid_relay_source`；这类评论没有启动表情，`--clear-start-reaction` 返回 `not_applicable`。
 
 Agent 环境的 `FINAL_REPLY_APP_URL` 为 Multica 网页 HTTPS 根地址，`FINAL_REPLY_WORKSPACE_SLUG` 为工作区 slug。采集器支持等价的 `--app-url`、`--workspace-slug` 及 `--issue-identifier` 显式参数，优先于环境；未提供时只读补查，缺失则省略链接。隔离运行应显式配置环境值，不依赖宿主个人 CLI 配置。
 
-`--run-context-file` 除统计外携带当前任务的编号与链接；adapter 核对 Issue 和当前 run 后在底栏末尾渲染任务入口。`--github-context-file` 使用 `version: 1`、`pullRequests` 数组及可选 `branches` 数组；PR 项包含 `repository`（owner/repo）、`number`、对应完整 GitHub `url`，以及可选 `branch` 和可选状态 `state`（`approved` → `✓`、`commented`/`changes_requested` → `💬`、`merged` → `⤴`、`closed` → `(closed)`、`draft` → `(draft)`、`open` 无后缀）；分支项包含 `repository` 与 `branch`，合计最多八项。`inline` 模式下同仓 PR 归并在同一行（`repo #324✓ #333`），独立分支截断至 24 字符；`stacked` 模式下每项单独一个 context block，fallback 保留同样信息。有效本轮统计不再叠加旧 envelope 的模型行，attribution 和 delivery marker 仍保留。
+`--run-context-file` 除统计外携带当前任务的编号与链接；adapter 核对 Issue 和当前 run 后在底栏末尾渲染任务入口。`--github-context-file` 使用 `version: 1`、`pullRequests` 数组及可选 `branches` 数组；PR 项包含 `repository`（owner/repo）、`number`、对应完整 GitHub `url`，以及可选 `branch` 和可选状态 `state`（`approved` → `✓`、`commented`/`changes_requested` → `💬`、`merged` → `⤴`、`closed` → `(closed)`、`draft` → `(draft)`、`open` 无后缀）；分支项包含 `repository` 与 `branch`，去重后最多八项。同仓 PR 归并在同一行（`repo #324✓ #333`），独立分支截断至 24 字符，fallback 保留同样信息。有效本轮统计不再叠加旧 envelope 的模型行，attribution 和 delivery marker 仍保留。
 
 发布后回读 Skill 全部文件及 Agent 绑定；已有任务可能继续使用其启动时复制的旧 Skill，新任务才能证明加载。配置保存、只读 dry-run 和真实 Slack 发送分别验收。
 

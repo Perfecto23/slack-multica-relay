@@ -159,7 +159,7 @@ pnpm test   # Vitest + Python unittest
 pnpm lint   # TypeScript typecheck
 ```
 
-Tests cover signatures, admission, implicit thread follow-ups (including self-DM exemption, group hot window, and `agent_reply` recovery), deferred steer, QStash projection, v7 scene context and directory caching, cache loss and out-of-order recovery, failed writes that do not advance the cursor boundary, `v1..v6` backward compatibility, attachment references, footers with `modelLabel` fallback, and uncertain-result/concurrency boundaries of the local delivery ledger. Worker changes also run `pnpm build:cf` to validate the deployment bundle.
+Tests cover signatures, admission, implicit thread follow-ups (including self-DM exemption, group hot window, and `agent_reply` recovery), deferred steer, QStash projection, v7 scene context and directory caching, cache loss and out-of-order recovery, failed writes that do not advance the cursor boundary, `v1..v6` backward compatibility, attachment references, action-receipt footers with `defaultNotes` fallback, and uncertain-result/concurrency boundaries of the local delivery ledger. Worker changes also run `pnpm build:cf` to validate the deployment bundle.
 
 Offline tests prove code contracts. They do not prove a real deployment, Agent execution, or a user-visible Slack reply. Release verification must exercise each stage in an authorized test channel.
 

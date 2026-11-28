@@ -123,7 +123,7 @@ QStash 必须能直接访问 Worker 地址，不要给它开 Cloudflare Access �
 1. 把本仓库 clone 到这台电脑。
 2. 在 Runtime 环境里配置 `SLACK_USER_TOKEN` 为第 2 步的 `xoxp-…`。Runtime 环境里同时存在 `SLACK_BOT_TOKEN` 时，Slack Skill 可能优先用 Bot 身份，所以只保留 user token。
 3. 发布 `multica-skills/` 下的 `multica-final-reply` 和 `multica-slack-intent` 两个 Skill，并绑定到接单 Agent。
-4. 按 [本地 reply adapter](CONFIGURATION.md#本地-reply-adapter) 和 [最终回复与私有风格配置](CONFIGURATION.md#最终回复与私有风格配置) 写好私有 JSON（可配置 `displayName`、`footerLayout`、`footerStats`、`defaultNotes`、`icons`、`startReaction` 等），再让 Runtime 环境的 `FINAL_REPLY_CONFIG` 指向这个文件。
+4. 按 [本地 reply adapter](CONFIGURATION.md#本地-reply-adapter) 和 [最终回复与私有风格配置](CONFIGURATION.md#最终回复与私有风格配置) 写好私有 JSON（可配置 `displayName`、`footerStats`、`defaultNotes`、`icons`、`startReaction` 等），再让 Runtime 环境的 `FINAL_REPLY_CONFIG` 指向这个文件。
 5. 在 Agent Instructions 里写明：Slack 来的任务使用 `multica-final-reply`（推荐 `slack-reply.py --current-run`）回复原线程，无需回复时执行 `--clear-start-reaction` 静默收尾。
 
 Agent 要在回复里上传文件时，私有 JSON 还需要 `slackCliPath`，指向一个支持 `files_upload` 的 Slack Skill 脚本；只回复文字时可以后补。
