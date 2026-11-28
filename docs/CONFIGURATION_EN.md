@@ -25,15 +25,21 @@ Slack IDs are comma-separated uppercase identifiers. `SLACK_TARGET_USER_IDS` and
 | `SLACK_CANCEL_KEYWORDS` | No | Comma-separated whole-command words; defaults to cancel,取消. |
 | `SLACK_NEW_SESSION_KEYWORDS` | No | Comma-separated thread-reset keywords; defaults to `!new,!fresh,重开` (restricted to `SLACK_CONTROL_USER_IDS`, rotating the Slack thread onto a fresh Multica Issue). |
 | `SLACK_WAKE_PATTERNS` | No | Comma-separated case-insensitive wake phrases. |
-| `SLACK_IMPLICIT_THREAD_FOLLOWUP` | No | When `true`, admits unmentioned replies in active/participated threads while ignoring broadcasts, leading `@other` mentions, and unaddressed owner replies, cooling down after `SLACK_IMPLICIT_THREAD_MAX_SILENT` (default `3`) unanswered turns. |
+| `SLACK_IMPLICIT_THREAD_FOLLOWUP` | No | When `true`, admits unmentioned replies in active/participated threads while ignoring broadcasts, leading `@other` mentions, and unaddressed control-user replies outside `SLACK_SELF_DM_CHANNEL_IDS`, with zero entry reactions; in 1v1 DMs where Slack may omit event echoes for user-token replies, probes thread `agent_reply` blocks to recover participation. |
+| `SLACK_IMPLICIT_THREAD_MAX_SILENT` | No | Consecutive unanswered turns before implicit thread follow-up cools down (`0..20`, default `3`; `0` disables silent-streak cooldown). |
+| `SLACK_IMPLICIT_GROUP_HOT_WINDOW_SECONDS` | No | Hot-window TTL in seconds (`0..86400`, default `0` disabled) for non-1v1-DM channels (channels/mpims): if elapsed time since the last Agent reply exceeds this window, an explicit `@` mention is required again. 1v1 DMs are exempt. |
+| `SLACK_SELF_DM_CHANNEL_IDS` | No | Comma-separated owner self-DM channel IDs (`D…`) where unaddressed replies from control users remain eligible for implicit thread follow-up. |
 | `SLACK_EDIT_MENTION_WAKE` | No | Defaults to `true`; wakes once when a human edits an unmentioned message to add a target mention or wake phrase. |
-| `SLACK_CONTEXT_TOKEN` | Yes | User token with history scopes for the selected conversation types. The consumer uses it for bounded history/reply reads and best-effort `conversations.info` / `users.info` directory resolution (`users:read`, cached in Redis for 24h). It may contain the same authorized token as the reaction credential, but configure it explicitly. |
+| `SLACK_CONTEXT_TOKEN` | Yes | User token with history scopes for the selected conversation types. The consumer uses it for bounded history/reply reads and best-effort `conversations.info` / `users.info` directory resolution (`*:read` + `users:read`, cached in Redis for 24h; missing `*:read` degrades gracefully). It may contain the same authorized token as the reaction credential, but configure it explicitly. |
 | `SLACK_REACTION_NAME` | Yes | Slack emoji shortcode without colons, such as `eyes`. The reaction confirms Relay persistence, not Agent completion. |
 | `SLACK_QUEUED_REACTION_NAME` | No | Queued marker such as `hourglass_flowing_sand`. When a follow-up arrives while `MULTICA_QUEUE_AGENT_ID` has an active run on the same Issue (Multica runs one task per agent per Issue), the Relay adds this reaction too; it means "received, not answered yet", and the adapter's `queuedReaction` setting (same name) removes it when the agent replies or cleans up after silence. |
-| `SLACK_STEER_PENDING_REACTION_NAME` | No | Reaction while a steered mid-run comment awaits agent delivery; defaults to `SLACK_QUEUED_REACTION_NAME` (or `hourglass_flowing_sand`), swapping to `SLACK_STEER_READ_REACTION_NAME` (default `SLACK_REACTION_NAME`) once delivered. |
+| `SLACK_STEER_PENDING_REACTION_NAME` | No | Reaction while a steered mid-run follow-up (including deferred steer during startup) awaits agent delivery; defaults to `SLACK_QUEUED_REACTION_NAME`. |
+| `SLACK_STEER_READ_REACTION_NAME` | No | Reaction swapped in once a steered follow-up is confirmed read by the running turn; defaults to `SLACK_REACTION_NAME`. |
 | `SLACK_OFFLINE_REACTION_NAME` | No | Reaction shown when the bound Multica runtime is offline/asleep (e.g. `zzz`), cleared via `offlineReaction` in the adapter. |
+| `SLACK_RESET_REACTION_NAME` | No | Reaction confirming a bare thread-reset command (e.g. `!new` without body text); defaults to `sparkles`. |
 | `SLACK_DISPATCH_DELAY_SECONDS` | No | Optional QStash publish delay (`0..15`, default `0`). |
-| `SLACK_WATCHDOG_DELAY_SECONDS` | No | Optional watchdog delay (`0..3600`, default `0` disabled) to clean up stuck reactions/status and optionally notify `SLACK_ALERT_CHANNEL_ID` if a run ends in `failed` or `cancelled`. |
+| `SLACK_WATCHDOG_DELAY_SECONDS` | No | Optional watchdog delay (`0..3600`, default `0` disabled) to clean up stuck reactions/status if a run ends in `failed` or `cancelled`. |
+| `SLACK_ALERT_CHANNEL_ID` | No | Optional Slack channel or DM ID notified when the watchdog detects a failed run. |
 
 The Slack App Request URL is `https://<deployment-host>/api/slack/events`. Subscribe only to message events required by the selected conversation types. Install the App in private channels when needed.
 
@@ -70,6 +76,11 @@ Redis stores `lastDeliveredTs` inside `ThreadState` and caches channel profiles 
 Context limits and presentation (`schemaVersion: 7`) are code-owned rather than new environment variables: first mentions inside a thread read only that thread (root + up to 20 replies), channel-root triggers read at most 5 preceding root messages from the last 10 minutes without expanding side threads, and follow-ups carry only intervening same-thread replies in `(lastDeliveredTs, messageTs)` (up to 30 replies), leaving deeper history, Slack permalinks, and file downloads to the Agent's bound Slack Skill on demand. Upgrades require no Redis migration or Agent configuration changes, and `v1..v6` Multica records remain readable during cursor recovery. See the [context contract](CONTEXT-ASSEMBLY-DESIGN_EN.md) for exact boundaries.
 
 Before publishing to QStash, the Relay projects every Slack file object to `id`, `name`, `mime`, `size`, and `contentStatus`. Downloaded content, private URLs, thumbnails, shares, and credentials never enter the queue payload. Transient or unknown-result failures return 503 for bounded QStash retry. An invalid queued payload, corrupt persisted state, scope violation, unresolvable mapping ambiguity, or deterministic size overflow returns `rejected` with `retryable: false`. Definite access failures, missing roots, and exhausted pagination in a required thread reject dispatch; optional nearby root reads and directory lookups degrade gracefully (fail-open).
+
+## Live steer and implicit thread follow-ups
+
+- **Live steer and deferred steer during startup**: When a follow-up arrives while the same thread already has an active run, the Relay delivers it as a live steer comment and tracks read acknowledgement. If a freshly created run has not yet reached a steerable `running` state, the Relay defers dispatch via QStash backoff (`5s, 10s, 15s, 15s, 15s, 15s`, up to 6 attempts) while showing `SLACK_STEER_PENDING_REACTION_NAME`, injecting the steer as soon as the run becomes ready and falling back to an ordinary queued comment only if the startup window expires.
+- **Implicit thread follow-ups and participation recovery**: With `SLACK_IMPLICIT_THREAD_FOLLOWUP=true`, ingress drops broadcasts, leading `@other` mentions, and unaddressed control-user replies outside `SLACK_SELF_DM_CHANNEL_IDS`. The consumer checks active runs and `lastSeenReplyTs`; when cached reply state is missing, cooled down, or past the group hot window, it probes recent thread `agent_reply` blocks (after `epochStartedTs`) to recover participation even when Slack omits Events API echoes for app-authored user-token replies in 1v1 DMs.
 
 ## Cancellation and reaction identity
 
@@ -165,19 +176,23 @@ Publish `multica-skills/multica-final-reply` and bind it to the target Agent. Se
   "styleGuide": "/path/to/private/communication/SKILL.md",
   "emojiGuide": "/path/to/private/emoji/favorites.md",
   "emojiCatalog": "/path/to/private/emoji/catalog.json",
+  "footerLayout": "inline",
+  "compactShortChat": true,
   "icons": {"time": "⏱️", "model": "🤖", "tools": "🔧", "skills": "🪄", "github": "🔗", "multica": "↗️"},
-  "footerStats": ["time", "model", "tools", "skills"],
-  "modelLabel": ["Thinking cap on", "Freshly thought"]
+  "footerStats": ["time"],
+  "defaultNotes": ["Thinking cap on", "Freshly thought"],
+  "modelAliases": {"gemini-4-hydrogen-medium": "Gemini 4"},
+  "showModelChannels": []
 }
 ```
 
-Retain `displayName`, `agentId`, `workspaceId`, `projectId`, `teamId`, and `serverUrl`. Icons may use verified workspace shortcodes. `footerStats` lists the statistics shown on the footer line and defaults to all four; for example, `["time", "model"]` hides tools and skills. `modelLabel` replaces the model name with custom text regardless of which model the Agent uses: a string is shown as is, and an array picks one entry per run by run ID, so one run always shows the same text. Each entry is up to 80 characters and may contain shortcodes; without it the model name is shown, and the Fast marker is still appended. A generic reply style applies when no private style is configured; catalogs are searched on demand rather than loaded for every reply.
+Retain `displayName`, `agentId`, `workspaceId`, `projectId`, `teamId`, and `serverUrl`. Icons may use verified workspace shortcodes. `footerLayout` supports `stacked` (default legacy multi-block layout) and `inline` (a 1–2 line Action Receipt footer with grouped PRs above a single signature/stats/note/issue line). `footerStats` lists the statistics shown (`time`, `model`, `tools`, `skills`; defaults to all four); setting `["time"]` shows only duration without model/tools/skills. The Agent may pass a short plain-text `--note` tool-call receipt (up to 36 chars; newlines, mentions, and URLs rejected), falling back to `defaultNotes` when omitted (a string renders as-is; an array picks deterministically by run ID; decoupled from model display, while legacy `modelLabel` remains supported). To expose the real model name, map short labels in `modelAliases` and enable `"model"` in `footerStats` or list channels in `showModelChannels` (e.g. `["D0123456789"]` or `["all"]`). `compactShortChat` (defaults to `true` in `inline` layout) omits duration and collapses the issue link to a clickable icon when there are no GitHub entries, `tools == 0`, and `duration_seconds < 25`. A generic reply style applies when no private style is configured; catalogs are searched on demand rather than loaded for every reply.
 
 Optional `ownerMulticaUserId` is the owner's Multica user UUID (a comment's `author_id`). When set, a Multica comment the owner writes directly on a Relay Issue is a valid `--comment-id` source: the reply goes to the original Slack thread recorded in the Issue description and each comment is deduplicated on its own. Other authors, Agent comments, and non-Relay Issues still return `invalid_relay_source`; these comments have no start reaction, so `--clear-start-reaction` returns `not_applicable`.
 
 Agent variables `FINAL_REPLY_APP_URL` and `FINAL_REPLY_WORKSPACE_SLUG` provide the Multica HTTPS web origin and workspace slug. Explicit `--app-url`, `--workspace-slug`, and `--issue-identifier` arguments take precedence; missing values use read-only discovery, and incomplete links are omitted. Isolated tasks should receive these values explicitly instead of relying on personal host CLI configuration.
 
-`--run-context-file` carries the current Issue identifier/link alongside statistics. After checking Issue and current-run identity, the adapter appends the task link to the statistics line. `--github-context-file` uses `version: 1`, a `pullRequests` array, and an optional `branches` array. Branch entries have `repository` (owner/repo) and `branch`; PR entries also carry `number` and the corresponding full GitHub `url`, with at most five entries overall. Each entry has its own context block and equivalent fallback text. Valid current-run statistics replace the older envelope model display; attribution and the delivery marker remain.
+`--run-context-file` carries the current Issue identifier/link alongside statistics. After checking Issue and current-run identity, the adapter appends the task link to the footer. `--github-context-file` uses `version: 1`, a `pullRequests` array, and an optional `branches` array (up to eight entries total). PR entries carry `repository` (`owner/repo`), `number`, the matching full GitHub `url`, plus optional `branch` and optional `state` (`approved` → `✓`, `commented`/`changes_requested` → `💬`, `merged` → `⤴`, `closed` → `(closed)`, `draft` → `(draft)`, `open` for no suffix). Branch entries carry `repository` and `branch`. In `inline` layout, same-repo PRs group onto one line (`repo #324✓ #333`) and standalone branches truncate to 24 chars; in `stacked` layout, each entry keeps its own context block. Valid current-run statistics replace the older envelope model display; attribution and the delivery marker remain.
 
 Read back published Skill files and Agent bindings. Existing tasks may retain their startup copy; a new task proves loading. Configuration persistence, read-only dry-run, and real Slack delivery are separate validation stages.
 
@@ -196,7 +211,7 @@ Wrangler development and tests support Node.js 22.12+; Node.js 24 LTS is recomme
 
 Private deployment records track the Git commit, Worker version, and actual traffic percentage separately. Wrangler `--tag` and `--message` can identify the build source. After publishing, use `deployments list --json` and `versions view <version-id> --json` to confirm the target version, runtime, bindings, and original domain. Health returns 200; Slack/QStash POSTs without valid signatures return 401 without starting a task. Real mention context and final replies still require independent acceptance.
 
-Cloudflare retains QStash and Upstash Redis; it does not replace them with Cloudflare Queues, KV, or D1. The Python reply adapter and durable ledger stay on the private Multica Runtime. Account CPU and subrequest limits must accommodate context reads and recovery paths. Local tests and dry-run builds do not prove a live end-to-end deployment.
+Cloudflare retains QStash and Upstash Redis; it does not replace them with Cloudflare Queues, KV, or D1. The Python reply adapter and durable ledger stay on the private Multica Runtime. `wrangler.jsonc` enables Cloudflare Workers `observability` by default so redacted structured admission, context-cache, and routing logs are available under **Observability → Logs**. Account CPU and subrequest limits must accommodate context reads and recovery paths. Local tests and dry-run builds do not prove a live end-to-end deployment.
 
 ## Agent / Team routing
 

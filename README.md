@@ -18,15 +18,16 @@
 
 - **严格准入**：校验 Slack 签名与时间戳，并支持 Team、mention target、channel、sender 的 allowlist/blocklist。
 - **持久化接收**：使用 QStash 解耦 Slack 的短响应窗口与后续上下文读取、Multica 写入。
-- **Thread → Issue 路由**：同一 Slack thread 首次创建 Issue，后续消息追加 comment（支持运行中 Steer 插话与排队折叠）。
+- **Thread → Issue 路由**：同一 Slack thread 首次创建 Issue，后续消息追加 comment；支持运行中 Steer 插话（含启动窗口延迟补投 Deferred Steer）、排队折叠、`!new` 原线程重开新会话与 Watchdog 失败清理告警。
+- **自然唤醒与免 `@` 续聊**：支持称呼唤醒词（`SLACK_WAKE_PATTERNS`）、编辑旧消息补 `@` 唤醒，以及可选的活跃线程免 `@` 续聊（`SLACK_IMPLICIT_THREAD_FOLLOWUP`，含自聊 DM 豁免、群聊热窗与历史 `agent_reply` 参与度自恢复）。
 - **场景化轻量上下文（v7）**：通过 24h Redis 缓存补齐频道名、会话类型（`im`/`mpim`/`private`/`public`）、人数、发送者及正文 `<@U...>` 姓名与可读时间；根消息首次触发附前 10 分钟最多 5 条紧邻主消息，后续追问仅带本线程新增回复，跨频道链接与长历史交由本机 `moe-slack` 按需主动拉取。
 - **明确的缺失边界**：可选背景缺失显式标记；必需对话读取不完整或放不下时拒绝启动，不静默裁剪。
 - **隐私最小化**：Slack file object 在进入 QStash 前完成字段投影；private URL、thumbnail、shares、下载内容和凭据不会进入队列 payload。
-- **确定性 footer**：显示名、配置 model 和 Fast 标记由 adapter 代码生成，不依赖模型正文。
+- **确定性 footer**：显示名、耗时、工具动作收据（`--note` / `defaultNotes` 兜底）、同仓归并 PR 状态与可选模型名由 adapter 代码生成，不依赖模型手写。
 - **原线程取消**：目标用户可通过 mention + cancel/取消停止关联 run，持久化取消与 reaction 清理进度。
 - **最终回复资料**：并行 Skill 统计、Multica 任务入口和 GitHub PR/分支关联；个人风格与表情由私有配置提供。
 - **最终发送去重**：每个来源 Issue/comment 对应稳定 delivery block ID；本地 ledger 记录 `attempting → accepted → sent`。
-- **Cloudflare Workers 单栈入口**：由 Cloudflare Workers 承载 `/api/slack/events`、`/api/queue/consume` 与 `/api/health`。
+- **Cloudflare Workers 单栈入口**：由 Cloudflare Workers 承载 `/api/slack/events`、`/api/queue/consume` 与 `/api/health`，默认开启 Workers Observability 结构化日志。
 
 ## 工作流程
 
@@ -59,11 +60,11 @@ Relay 部署环境和 Agent Runtime 是两个独立的信任域。Cloudflare Wor
 
 ## 上下文模型
 
-每条新 mention 生成冻结的 v5 envelope。首次提供完整当前线程和有界附近讨论；后续保留两次已交付 mention 之间的全部同线程对话，并沿用首次背景。消息以紧凑单行 JSON 展示，省略空字段。必需分页未完成或内容放不下时明确拒绝，不静默裁掉对话；可选背景缺失单独标记。同一事件重试复用冻结输入。
+每条新触发生成冻结的 v7 envelope，上方以面向 Agent 阅读的 Markdown 现场头展示会话画像、人物姓名和有序对话，底部附精简路由与回复元数据 JSON。线程内首次触发读取根消息与最多 20 条前序回复；根消息触发附带前 10 分钟内最多 5 条紧邻根消息；同线程后续追问仅保留 `(lastDeliveredTs, messageTs)` 之间的增量回复（最多 30 条）。必需分页未完成或内容放不下时明确拒绝，不静默裁掉对话；可选背景或目录查询失败则 fail-open 降级。同一事件重试复用冻结输入。
 
 完整数据结构、精确数量、分页和失败语义见 [Slack 上下文组装](docs/CONTEXT-ASSEMBLY-DESIGN.md)。
 
-上下文策略由 Relay 代码负责，无需新增环境变量或修改 Agent 人格。发布后的新 mention 使用 v5；冻结快照在 24 小时缓存有效期内复用，历史 Issue/comment 保持原样。迟到请求保留首次背景时间，并过滤晚于本次请求的背景根及回复；恢复失败会重试或拒绝，不当作“没有上次 mention”。回读方法与错误分类见 [Multica 操作说明](docs/MULTICA-OPERATIONS.md)。
+上下文策略由 Relay 代码负责，无需新增环境变量或修改 Agent 人格。发布后的新事件使用 v7，同时保持向后兼容 `v1..v6` 历史 Issue/comment 的游标恢复；冻结快照与目录画像在 24 小时缓存有效期内复用，历史记录保持原样。恢复失败会重试或拒绝，不当作“没有上次触发”。回读方法与错误分类见 [Multica 操作说明](docs/MULTICA-OPERATIONS.md)。
 
 带明确 Relay 标记且符合 adapter 布局的 Agent 消息，会从 blocks 保留正文并去掉 Footer，标记 `footerOmitted`；无法确认布局时保留原文。模型配置快照使用 workerd 支持的非跟随重定向读取方式。
 
@@ -158,7 +159,7 @@ pnpm test   # Vitest + Python unittest
 pnpm lint   # TypeScript typecheck
 ```
 
-测试覆盖签名、准入、QStash 投影、完整 130 条跨页 non-mention、首次附近讨论、缓存丢失和乱序恢复、失败不推进 mention 边界、v4/v5 解析兼容、附件引用和 footer，以及本地 delivery ledger 的结果不明和并发边界。Worker 相关改动另运行 `pnpm build:cf` 检查部署包。
+测试覆盖签名、准入、免 `@` 续聊与热窗/自聊豁免、Deferred Steer、QStash 投影、v7 现场上下文与目录缓存、缓存丢失和乱序恢复、失败不推进游标边界、历史 `v1..v6` 兼容、附件引用、footer 与 `modelLabel` 兜底，以及本地 delivery ledger 的结果不明和并发边界。Worker 相关改动另运行 `pnpm build:cf` 检查部署包。
 
 离线测试证明代码合同，不证明实际 deployment、Agent execution 或 Slack 用户可见回复。真实发布验收必须使用授权测试频道逐阶段回读。
 
@@ -172,6 +173,7 @@ pnpm lint   # TypeScript typecheck
 
 ## 文档
 
+- [从零搭建](docs/SETUP.md) · [Agent 搭建指南](docs/AGENT-SETUP.md)
 - [配置说明](docs/CONFIGURATION.md)
 - [Slack 上下文组装合同](docs/CONTEXT-ASSEMBLY-DESIGN.md)
 - [Multica 操作说明](docs/MULTICA-OPERATIONS.md)

@@ -28,14 +28,15 @@
 | 身份 | scope | 用途 |
 | --- | --- | --- |
 | User | `channels:history` `groups:history` `im:history` `mpim:history` | 接收你所在会话的消息事件，读取线程上下文 |
-| User | `users:read` | 判断消息作者是不是真人，补充参与者姓名 |
+| User | `channels:read` `groups:read` `im:read` `mpim:read` | 读取会话名称、类型、成员数与 Topic（v7 现场上下文目录缓存；缺失时会降级） |
+| User | `users:read` | 判断消息作者是不是真人，解析发送者与正文 `<@U...>` 的显示名 |
 | User | `chat:write` | Agent 以你的身份在原线程回复 |
-| User | `reactions:read` `reactions:write` | 收到任务时加 👀，回复后清掉 |
+| User | `reactions:read` `reactions:write` | 收到任务时加 👀（以及可选的排队/Steer/离线表情），回复后清掉 |
 | User | `files:read` `files:write` | Agent 读取消息里的附件、在回复里上传文件 |
 
 事件订阅这一步先不配。Slack 保存事件订阅时会立刻验证回调地址，要等第 4 步 Relay 部署好以后再加。
 
-如果你的 Agent 还要搜索 Slack、读频道列表、管理提醒，在 User scope 里按需追加，例如 `search:read`、`channels:read`。每多一项，管理员审批时要看的内容就多一项。
+如果你的 Agent 还要全局搜索 Slack 或管理提醒，在 User scope 里按需追加，例如 `search:read`。每多一项，管理员审批时要看的内容就多一项。
 
 ## 2. 安装 App，拿到 token
 
@@ -122,16 +123,30 @@ QStash 必须能直接访问 Worker 地址，不要给它开 Cloudflare Access �
 1. 把本仓库 clone 到这台电脑。
 2. 在 Runtime 环境里配置 `SLACK_USER_TOKEN` 为第 2 步的 `xoxp-…`。Runtime 环境里同时存在 `SLACK_BOT_TOKEN` 时，Slack Skill 可能优先用 Bot 身份，所以只保留 user token。
 3. 发布 `multica-skills/` 下的 `multica-final-reply` 和 `multica-slack-intent` 两个 Skill，并绑定到接单 Agent。
-4. 按 [本地 reply adapter](CONFIGURATION.md#本地-reply-adapter) 和 [最终回复与私有风格配置](CONFIGURATION.md#最终回复与私有风格配置) 写好私有 JSON，再让 Runtime 环境的 `FINAL_REPLY_CONFIG` 指向这个文件。
-5. 在 Agent Instructions 里写明：Slack 来的任务用 `multica-final-reply` 回复原线程。
+4. 按 [本地 reply adapter](CONFIGURATION.md#本地-reply-adapter) 和 [最终回复与私有风格配置](CONFIGURATION.md#最终回复与私有风格配置) 写好私有 JSON（可配置 `displayName`、`footerLayout`、`footerStats`、`defaultNotes`、`icons`、`startReaction` 等），再让 Runtime 环境的 `FINAL_REPLY_CONFIG` 指向这个文件。
+5. 在 Agent Instructions 里写明：Slack 来的任务使用 `multica-final-reply`（推荐 `slack-reply.py --current-run`）回复原线程，无需回复时执行 `--clear-start-reaction` 静默收尾。
 
 Agent 要在回复里上传文件时，私有 JSON 还需要 `slackCliPath`，指向一个支持 `files_upload` 的 Slack Skill 脚本；只回复文字时可以后补。
 
 再 @ 自己一次。Agent 在原线程回复、👀 被清掉，整条链路就通了。
 
-## 之后
+## 之后（按需开启的进阶能力）
 
-- 把 `SLACK_ALLOWED_CHANNEL_IDS` 从 `all` 收窄到需要的频道，或用 `SLACK_BLOCKED_CHANNEL_IDS` 排除不想接的频道。
-- 把 `SLACK_ALLOWED_SENDER_IDS` 改成 `all` 或需要的同事 ID，让别人 @ 你也能触发。
-- 用 Wrangler 命令行部署、本地调试，见 [配置说明](CONFIGURATION.md#cloudflare-workers)。
-- 取消、Team 路由和定时任务见 [配置说明](CONFIGURATION.md)。Slack 原生的“思考中 / 停止”状态需要给 App 加 Bot 身份，见 [原生运行状态与停止](CONFIGURATION.md#原生运行状态与停止)。
+基础链路跑通后，可按需在 Cloudflare Worker 的 **Variables and Secrets** 中开启更多体验优化（全部可选，默认值保持保守）：
+
+- **放开范围**：把 `SLACK_ALLOWED_CHANNEL_IDS` 从 `all` 收窄到指定频道，或用 `SLACK_BLOCKED_CHANNEL_IDS` 排除频道；把 `SLACK_ALLOWED_SENDER_IDS` 改成 `all` 或指定同事 ID，让别人 @ 你也能触发。
+- **称呼唤醒、编辑补 @ 与重开线程**：
+  - `SLACK_WAKE_PATTERNS`：配置逗号分隔的昵称（如 `小助手,my-agent`），无需 `@` 即可直接喊醒。
+  - `SLACK_EDIT_MENTION_WAKE`（默认 `true`）：发完消息才想起补 `@` 或唤醒词，编辑消息即可触发一次。
+  - `SLACK_NEW_SESSION_KEYWORDS`（默认 `!new,!fresh,重开`）：在原线程里切换到全新 Multica Issue，隔断旧上下文。
+- **活跃线程免 `@` 续聊**：
+  - `SLACK_IMPLICIT_THREAD_FOLLOWUP=true`：开启后，Agent 已回复过或正在运行中的线程，后续追问不用每次重复 `@`（入场零表情，自动忽略 `@其他同事` 和频道广播；支持从线程历史 `agent_reply` 自恢复参与状态）。
+  - `SLACK_SELF_DM_CHANNEL_IDS`：填入你和自己的自聊 DM 频道 ID（`D…`），允许自己在自聊线程里免 `@` 连续追问；其他频道里你本人的无 `@` 回复默认跳过，避免抢答。
+  - `SLACK_IMPLICIT_GROUP_HOT_WINDOW_SECONDS`：为群聊/多人私聊设置热窗（如 `1800` = 30 分钟），超时未互动需重新 `@`；1v1 DM 不受热窗限制。
+  - `SLACK_IMPLICIT_THREAD_MAX_SILENT`（默认 `3`）：连续静默 N 轮后自动冷却退出免 `@` 跟踪。
+- **运行中 Steer 插话、状态表情与看门狗**：
+  - 任务运行中在原线程继续补消息会自动走 Steer 插话（若任务刚启动尚未进入 running，Relay 会在启动窗口内自动延迟补投，避免丢插话）。
+  - 可按需配置 `SLACK_QUEUED_REACTION_NAME`、`SLACK_STEER_PENDING_REACTION_NAME`、`SLACK_STEER_READ_REACTION_NAME`、`SLACK_OFFLINE_REACTION_NAME`（同时需在 adapter JSON 中配置对应清理字段）。
+  - `SLACK_WATCHDOG_DELAY_SECONDS` + `SLACK_ALERT_CHANNEL_ID`：任务以 `failed`/`cancelled` 结束且未回复时自动清理残留表情并向指定频道/DM 发送告警。
+- **线上日志排查**：`wrangler.jsonc` 默认开启了 Cloudflare Workers `observability`，可在 Cloudflare 控制台的 **Observability → Logs** 直接查看准入丢弃原因（含 `implicit_thread`）、上下文缓存命中和路由结果。
+- **更多配置**：Wrangler 命令行部署见 [Cloudflare 配置](CONFIGURATION.md#cloudflare-workers)；取消、Team 路由、定时交付和 Slack 原生“思考中 / 停止”状态见 [配置说明](CONFIGURATION.md)。

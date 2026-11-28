@@ -7,9 +7,13 @@
     "scopes": {
       "user": [
         "channels:history",
+        "channels:read",
         "groups:history",
+        "groups:read",
         "im:history",
+        "im:read",
         "mpim:history",
+        "mpim:read",
         "users:read",
         "chat:write",
         "reactions:read",

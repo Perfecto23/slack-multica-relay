@@ -25,15 +25,21 @@ Slack ID 使用逗号分隔的大写标识符。`SLACK_TARGET_USER_IDS` 与 `SLA
 | `SLACK_CANCEL_KEYWORDS` | 否 | 逗号分隔的完整取消关键词，默认 cancel,取消。 |
 | `SLACK_NEW_SESSION_KEYWORDS` | 否 | 逗号分隔的线程重开指令词，默认 `!new,!fresh,重开`（仅 `SLACK_CONTROL_USER_IDS` 可触发，在同一 Slack 线程切换到全新 Multica Issue）。 |
 | `SLACK_WAKE_PATTERNS` | 否 | 逗号分隔的称呼唤醒词（如 `小 p,little perf`），大小写不敏感。 |
-| `SLACK_IMPLICIT_THREAD_FOLLOWUP` | 否 | 设为 `true` 时开启活跃线程免 `@` 续聊：仅对已参与或运行中的线程生效，自动忽略频道广播、首词 `@其他成员` 及部署者本人的无 `@` 普通回复，入场零表情且连续静默后自动冷却（默认 `SLACK_IMPLICIT_THREAD_MAX_SILENT=3`）。 |
+| `SLACK_IMPLICIT_THREAD_FOLLOWUP` | 否 | 设为 `true` 时开启活跃线程免 `@` 续聊：仅对已参与或运行中的线程生效，自动忽略频道广播、首词 `@其他成员` 及非自聊频道中部署者本人的无 `@` 回复，入场零表情；在 Slack 不回传本人 token 回复的 1v1 DM 中会自动从线程历史 `agent_reply` 恢复参与状态。 |
+| `SLACK_IMPLICIT_THREAD_MAX_SILENT` | 否 | 免 `@` 续聊连续静默多少轮后自动冷却关闭（`0..20`，默认 `3`；`0` 表示不按静默次数冷却）。 |
+| `SLACK_IMPLICIT_GROUP_HOT_WINDOW_SECONDS` | 否 | 非 1v1 DM 会话（群聊/多人私聊）的免 `@` 续聊热窗秒数（`0..86400`，默认 `0` 关闭）；距上次 Agent 回复超过该时长后退出免 `@` 跟踪，需重新 `@` 唤醒，1v1 DM 不受此限制。 |
+| `SLACK_SELF_DM_CHANNEL_IDS` | 否 | 逗号分隔的 owner 自聊 DM 频道 ID（`D…`）；列入后控制人/部署者在自聊线程内无需 `@` 也能持续触发免 `@` 续聊。 |
 | `SLACK_EDIT_MENTION_WAKE` | 否 | 默认 `true`；真人编辑旧消息补上目标 `@` 或唤醒词时触发一次（忽略单纯链接展开）。 |
-| `SLACK_CONTEXT_TOKEN` | 是 | 带目标会话 history scopes 的 user token。consumer 用它读取有界 history/replies，并通过 `conversations.info` 与 `users.info` 解析会话画像和参与者姓名（需对应会话读取权限与 `users:read`，结果在 Redis 缓存 24 小时）。可以与 reaction 使用同一个已授权 token，但必须显式配置。 |
+| `SLACK_CONTEXT_TOKEN` | 是 | 带目标会话 history scopes 的 user token。consumer 用它读取有界 history/replies，并通过 `conversations.info` 与 `users.info` 解析会话画像和参与者姓名（需对应会话 `*:read` 与 `users:read`，结果在 Redis 缓存 24 小时；缺 `*:read` 时降级不阻塞）。可以与 reaction 使用同一个已授权 token，但必须显式配置。 |
 | `SLACK_REACTION_NAME` | 是 | 不带冒号的 Slack emoji shortcode，例如 `eyes`。reaction 只确认 Relay 已持久化，不证明 Agent 已完成。 |
 | `SLACK_QUEUED_REACTION_NAME` | 否 | 排队提示表情，例如 `hourglass_flowing_sand`。后续消息进来时，若 `MULTICA_QUEUE_AGENT_ID` 在同一 Issue 上有进行中的任务（Multica 对同一 Agent 同一 Issue 只跑一个任务），再加这个表情，含义是“收到了，还没回复”；Agent 回复或静默收尾时由 adapter 的 `queuedReaction` 配置移除，名字须与这里一致。 |
-| `SLACK_STEER_PENDING_REACTION_NAME` | 否 | 运行中 Steer 插话等待 Agent 读取时的表情，默认沿用 `SLACK_QUEUED_REACTION_NAME`（或 `hourglass_flowing_sand`）；读取成功后自动替换为 `SLACK_STEER_READ_REACTION_NAME`（默认 `SLACK_REACTION_NAME`）。 |
+| `SLACK_STEER_PENDING_REACTION_NAME` | 否 | 运行中 Steer 插话（含启动窗口延迟补投）等待 Agent 读取时的表情，默认沿用 `SLACK_QUEUED_REACTION_NAME`。 |
+| `SLACK_STEER_READ_REACTION_NAME` | 否 | 运行中 Steer 插话被 Agent 确认读取后替换成的表情，默认沿用 `SLACK_REACTION_NAME`。 |
 | `SLACK_OFFLINE_REACTION_NAME` | 否 | 本机 Runtime 离线/休眠时的提示表情（如 `zzz`）；任务仍入队等待上线执行，adapter 可通过 `offlineReaction` 在完成后移除。 |
+| `SLACK_RESET_REACTION_NAME` | 否 | 纯重开指令（如仅发送 `!new` 无正文）确认表情，默认 `sparkles`。 |
 | `SLACK_DISPATCH_DELAY_SECONDS` | 否 | 普通任务发布到 QStash 的可选防抖延迟秒数（`0..15`，默认 `0`）。 |
-| `SLACK_WATCHDOG_DELAY_SECONDS` | 否 | 失败/中断任务看门狗检查延迟秒数（`0..3600`，默认 `0` 关闭）；启用后若检测到运行以 `failed` 或 `cancelled` 结束且未回复，自动清理残留表情与状态，并可选向 `SLACK_ALERT_CHANNEL_ID` 发送告警。 |
+| `SLACK_WATCHDOG_DELAY_SECONDS` | 否 | 失败/中断任务看门狗检查延迟秒数（`0..3600`，默认 `0` 关闭）；启用后若检测到运行以 `failed` 或 `cancelled` 结束且未回复，自动清理残留表情与状态。 |
+| `SLACK_ALERT_CHANNEL_ID` | 否 | 单个 Slack 频道或 DM ID；配合 `SLACK_WATCHDOG_DELAY_SECONDS` 使用，在看门狗检测到 run 失败时发送告警消息。 |
 
 Slack App Request URL 为 `https://<deployment-host>/api/slack/events`。只订阅目标频道类型需要的 message events；读取私有频道时必须把 App 安装到对应频道。
 
@@ -70,6 +76,11 @@ Redis 在 `ThreadState` 中缓存 `lastDeliveredTs` 增量游标，并将频道�
 上下文窗口和展示版本（`schemaVersion: 7`）由代码固定，不新增环境变量：线程内首次触发只读当前线程（根消息 + 最多 20 条回复），会话根消息触发最多补读前 10 分钟内紧邻的 5 条根消息（不展开旁支子线程），同线程后续追问只传 `(lastDeliveredTs, messageTs)` 之间的本线程增量回复（最多 30 条）；跨频道消息链接、超长早先历史与附件原文件交由 Agent 绑定的 Slack Skill 按需主动拉取。升级不需要迁移 Redis 或修改 Agent 配置，旧 `v1..v6` Issue/comment 可直接恢复游标。具体边界见 [上下文合同](CONTEXT-ASSEMBLY-DESIGN.md)。
 
 Relay 在发布到 QStash 前，把每个 Slack file object 投影为 `id`、`name`、`mime`、`size` 和 `contentStatus`。下载内容、private URL、thumbnail、shares 和凭据不会进入队列 payload。暂时性或结果不明的失败返回 503 交给 QStash 有限重试；无效队列 payload、损坏的持久状态、scope 违反、无法消除的映射歧义和确定性体积超限返回 `rejected` 与 `retryable: false`。必需线程区间的明确权限失败、根缺失或分页预算耗尽拒绝启动；根触发时的紧邻消息读取失败或目录元数据查询失败则 fail-open 降级，不阻塞建单。
+
+## 运行中 Steer 插话与免 `@` 续聊
+
+- **Live Steer 与启动窗口延迟补投（Deferred Steer）**：同一线程已有活动 run 时，后续消息优先尝试写入 Steer 插话并跟踪送达回执；若前一条任务刚入队尚未进入可 Steer 的 `running` 状态（启动窗口），Relay 不会过早把插话落成普通排队评论，而是通过 QStash 按退避序列（`5s, 10s, 15s, 15s, 15s, 15s`，最多 6 次）延迟重试并保留 `SLACK_STEER_PENDING_REACTION_NAME`，待 run 就绪后直接 Steer 注入，超时仍未就绪再回退到普通排队评论。
+- **免 `@` 续聊与参与度恢复**：开启 `SLACK_IMPLICIT_THREAD_FOLLOWUP=true` 后，入口先拦截频道广播、首词 `@他人` 以及非 `SLACK_SELF_DM_CHANNEL_IDS` 中的控制人无 `@` 回复；consumer 核对线程是否存在活动 run 或 `lastSeenReplyTs`。若缓存缺失、已达静默上限或群聊超出热窗，会自动探测原线程历史中的 `agent_reply` 块（过滤掉 `epochStartedTs` 之前的旧会话记录）来恢复参与状态，兼容 Slack 在 1v1 DM 中不回传本人 user-token 回复事件的行为。
 
 ## 取消与 reaction 身份
 
@@ -165,19 +176,23 @@ footer appearance 每次发送时都从私有配置读取。`displayName` 是完
   "styleGuide": "/path/to/private/communication/SKILL.md",
   "emojiGuide": "/path/to/private/emoji/favorites.md",
   "emojiCatalog": "/path/to/private/emoji/catalog.json",
+  "footerLayout": "inline",
+  "compactShortChat": true,
   "icons": {"time": "⏱️", "model": "🤖", "tools": "🔧", "skills": "🪄", "github": "🔗", "multica": "↗️"},
-  "footerStats": ["time", "model", "tools", "skills"],
-  "modelLabel": ["脑子在线", "现想的"]
+  "footerStats": ["time"],
+  "defaultNotes": ["脑子在线", "现想的"],
+  "modelAliases": {"gemini-4-hydrogen-medium": "Gemini 4"},
+  "showModelChannels": []
 }
 ```
 
-这些是附加字段，保留原 JSON 的 `displayName`、`agentId`、`workspaceId`、`projectId`、`teamId`、`serverUrl`。图标可使用当前 workspace 已确认存在的 shortcode。`footerStats` 列出统计行要显示的项，默认四项全显示，例如只填 `["time", "model"]` 就不显示 tools 和 skills。`modelLabel` 用自定义文字代替模型名，与 Agent 当前用哪个模型无关；填字符串时固定显示，填数组时每次运行按 run ID 选一条，同一次运行显示一致。每条最长 80 字符，可含 shortcode；不填时显示模型名，Fast 标记照常追加。未指定个人风格时使用通用回复风格；表情库不全量进入每次模型输入。
+这些是附加字段，保留原 JSON 的 `displayName`、`agentId`、`workspaceId`、`projectId`、`teamId`、`serverUrl`。图标可使用当前 workspace 已确认存在的 shortcode。`footerLayout` 支持 `stacked`（默认，三段分行）和 `inline`（动作收据单行底栏 + 上方同仓归并 PR 行，共 1–2 行）。`footerStats` 列出要显示的统计项（可选 `time`、`model`、`tools`、`skills`，默认四项全显示）；例如仅填 `["time"]` 时只统计耗时，不展示模型、tools 和 skills。回复时 Agent 可通过 `--note` 传入一句简短纯文本工具动作收据（≤ 36 字符，过滤换行、mention 和 URL），未传时回退到 `defaultNotes`（填字符串固定显示，填数组按 run ID 稳定选一条；与是否展示模型完全解耦，旧字段 `modelLabel` 仍向后兼容）。如需露出真实模型简称，可配置 `modelAliases` 并在 `footerStats` 中启用 `"model"` 或通过 `showModelChannels` 指定频道（如 `["D0123456789"]` 或 `["all"]`）；`compactShortChat`（`inline` 模式默认 `true`）在无 PR/分支、0 工具调用且耗时 `< 25s` 时省略耗时并把工单链接收成图标。未指定个人风格时使用通用回复风格；表情库不全量进入每次模型输入。
 
 可选的 `ownerMulticaUserId` 填 owner 的 Multica user UUID（评论的 `author_id`）。配置后，owner 在 Relay Issue 上直接写的 Multica 评论可以作为 `--comment-id` 来源：回复发到 Issue 描述记录的原 Slack 线程，每条评论单独去重。其他作者、Agent 评论和非 Relay Issue 仍返回 `invalid_relay_source`；这类评论没有启动表情，`--clear-start-reaction` 返回 `not_applicable`。
 
 Agent 环境的 `FINAL_REPLY_APP_URL` 为 Multica 网页 HTTPS 根地址，`FINAL_REPLY_WORKSPACE_SLUG` 为工作区 slug。采集器支持等价的 `--app-url`、`--workspace-slug` 及 `--issue-identifier` 显式参数，优先于环境；未提供时只读补查，缺失则省略链接。隔离运行应显式配置环境值，不依赖宿主个人 CLI 配置。
 
-`--run-context-file` 除统计外携带当前任务的编号与链接；adapter 核对 Issue 和当前 run 后在统计行末尾渲染任务入口。`--github-context-file` 使用 `version: 1`、`pullRequests` 数组及可选 `branches` 数组；分支项包含 `repository`（owner/repo）与 `branch`，PR 项另含 `number` 和对应的完整 GitHub `url`，合计最多五项。每项单独一个 context block，fallback 保留同样的信息。有效本轮统计不再叠加旧 envelope 的模型行，attribution 和 delivery marker 仍保留。
+`--run-context-file` 除统计外携带当前任务的编号与链接；adapter 核对 Issue 和当前 run 后在底栏末尾渲染任务入口。`--github-context-file` 使用 `version: 1`、`pullRequests` 数组及可选 `branches` 数组；PR 项包含 `repository`（owner/repo）、`number`、对应完整 GitHub `url`，以及可选 `branch` 和可选状态 `state`（`approved` → `✓`、`commented`/`changes_requested` → `💬`、`merged` → `⤴`、`closed` → `(closed)`、`draft` → `(draft)`、`open` 无后缀）；分支项包含 `repository` 与 `branch`，合计最多八项。`inline` 模式下同仓 PR 归并在同一行（`repo #324✓ #333`），独立分支截断至 24 字符；`stacked` 模式下每项单独一个 context block，fallback 保留同样信息。有效本轮统计不再叠加旧 envelope 的模型行，attribution 和 delivery marker 仍保留。
 
 发布后回读 Skill 全部文件及 Agent 绑定；已有任务可能继续使用其启动时复制的旧 Skill，新任务才能证明加载。配置保存、只读 dry-run 和真实 Slack 发送分别验收。
 
@@ -196,7 +211,7 @@ Wrangler 本地开发和测试支持 Node.js 22.12+，推荐 Node.js 24 LTS；`.
 
 发布记录将 Git commit、Worker version 和实际流量比例分别保存到私有部署记录；可用 Wrangler 的 `--tag`、`--message` 标识构建来源。发布后通过 `deployments list --json`、`versions view <version-id> --json` 回读目标版本，并核对 runtime、绑定与原域名。`/api/health` 应返回 200；缺少有效签名的 Slack/QStash POST 应返回 401，且不触发任务。真实 mention 的上下文和最终回复仍需独立验收。
 
-Cloudflare 沿用现有 QStash 和 Upstash Redis，不使用 Cloudflare Queues、KV 或 D1。Python reply adapter 和持久 ledger 继续运行在私有 Multica Runtime。账号的 CPU 和 subrequest 限制仍须适配上下文读取与恢复路径；本地测试和 dry-run 不代表线上完整链路验收。
+Cloudflare 沿用现有 QStash 和 Upstash Redis，不使用 Cloudflare Queues、KV 或 D1。Python reply adapter 和持久 ledger 继续运行在私有 Multica Runtime。`wrangler.jsonc` 默认开启 `observability.enabled = true`，线上准入、上下文读取与路由日志（仅摘要与稳定错误码，不含正文和凭据）可在 Cloudflare 控制台的 **Observability → Logs** 查看。账号的 CPU 和 subrequest 限制仍须适配上下文读取与恢复路径；本地测试和 dry-run 不代表线上完整链路验收。
 
 ## Agent / Team 路由
 

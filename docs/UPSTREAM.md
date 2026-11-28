@@ -4,7 +4,7 @@
 
 | 上游变化面 | 本仓责任位置与取舍 |
 |---|---|
-| Team 配置、路由、迁移、取消 | src/config.ts、multica-api.ts、thread-router.ts、cancellation.ts；保留 v5 context、严格 marker 和 workerd redirect 处理 |
+| Team 配置、路由、迁移、取消 | src/config.ts、multica-api.ts、thread-router.ts、cancellation.ts；保留 v7 context（兼容 v1..v6）、严格 marker 和 workerd redirect 处理 |
 | Reaction 诊断 | src/reaction.ts 与路由日志；只输出已知错误码 |
 | 最终回复运行资料 | run_context.py：CLI 缺失错误、service_tier；slack-reply.py 同步统计显示并补齐 Team 共享 ledger |
 | 每日/周度值守与角色模板 | 本部署不使用值守工作流，已移除 `scripts/duty-*.py`、`docs/duty/` 与 `prompts/` 模板 |

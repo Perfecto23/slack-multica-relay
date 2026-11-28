@@ -78,7 +78,7 @@
 | 3. 部署 Worker | fork 仓库；在 Cloudflare 导入 fork 并部署一次；读 Worker 地址；填非秘密项，包括 `RELAY_CONSUMER_URL` = `https://<Worker 地址>/api/queue/consume` | 注册 Cloudflare 和 Upstash；授权 GitHub；粘贴秘密值 | Secret 名字与变量表一致；`curl -s -o /dev/null -w '%{http_code}' https://<Worker 地址>/api/health` 输出 `200` |
 | 4. 开启事件订阅 | 填 Request URL，添加四个 user events，保存 | — | 页面显示 **Verified**，保存成功 |
 | 5. 验证入口 | 请用户 @ 自己发一条消息；用 `multica issue list --project <项目 ID> --limit 5` 查新 Issue | 发消息，回报是否出现 👀 | 用户确认出现 👀；列表里有这条消息对应的新 Issue |
-| 6. 配置回复 | 在 Runtime 电脑上 clone 仓库，发布并绑定 `multica-final-reply`、`multica-slack-intent`，按 [配置说明](CONFIGURATION.md#本地-reply-adapter) 写私有 JSON（只含 ID、路径和显示名） | 把 `xoxp-` token 写进 Runtime 环境的 `SLACK_USER_TOKEN`；确认 Agent Instructions | `SLACK_USER_TOKEN` 显示已设置、`SLACK_BOT_TOKEN` 显示未设置；用户再 @ 一次，回报原线程里的回复截图，👀 已清掉 |
+| 6. 配置回复 | 在 Runtime 电脑上 clone 仓库，发布并绑定 `multica-final-reply`、`multica-slack-intent`，按 [配置说明](CONFIGURATION.md#本地-reply-adapter) 写私有 JSON（只含 ID、路径、显示名与可选风格字段） | 把 `xoxp-` token 写进 Runtime 环境的 `SLACK_USER_TOKEN`；确认 Agent Instructions 使用 `--current-run` 回复原线程 | `SLACK_USER_TOKEN` 显示已设置、`SLACK_BOT_TOKEN` 显示未设置；用户再 @ 一次，回报原线程里的回复截图，👀 已清掉 |
 
 **第 2、3、4 步的先后**：等审批期间，第 3 步做到 `/api/health` 输出 `200` 为止，两个 `xoxp-` Secret 先空着。审批通过、完成安装后，用户补上这两个 Secret，再做第 4 步。Relay 校验 Request URL 时会加载全部必填变量，缺任何一个都验证不过。
 
@@ -88,7 +88,8 @@
 
 验收通过后，给用户一段简短总结：
 
-- Worker 地址；
+- Worker 地址与 **Observability** 日志查看入口（默认已在 `wrangler.jsonc` 开启）；
 - 当前的频道和发送者范围；
 - 哪些 Secret 存在 Cloudflare，哪个 token 存在 Runtime 环境；
+- 可按需继续开启的进阶体验项：称呼唤醒（`SLACK_WAKE_PATTERNS`）、活跃线程免 `@` 续聊与自聊 DM 豁免（`SLACK_IMPLICIT_THREAD_FOLLOWUP` / `SLACK_SELF_DM_CHANNEL_IDS` / `SLACK_IMPLICIT_GROUP_HOT_WINDOW_SECONDS`）、看门狗失败清理与告警（`SLACK_WATCHDOG_DELAY_SECONDS` / `SLACK_ALERT_CHANNEL_ID`）；
 - 以后改 scope 要重新安装，可能还要再审批一次。
