@@ -2028,8 +2028,10 @@ class ActionReceiptFooterTests(unittest.TestCase):
         source = (
             '🧪 **[After｜v21]**（全角括号外贴）：**结论**：中文**全角括号（P0）**紧贴与引用**“重点”**紧贴保持原样\n'
             '- 中文**半角括号 (P0)**紧贴、：**[P0]**（外贴全角）、价格**$50**起、进度**100%**完成、查看**`slack-reply.py` 配置**说明、**`slack-reply.py`**：说明\n'
-            '- 保留 cache/**，**结论**：已修复**加粗**；检查 src/**/a.ts，详见 https://github.com/org/repo/pull/9，请确认**[P0]**无误\n'
-            '- 匹配 **/*.ts、cache/**、请求/**[P0]**紧贴\n'
+            '- 结论：**通过**/未通过、支持 **Bot**/**User** 切换、请检查 **/tmp/a.json** 文件、修改了 **skills/moe-slack/**目录\n'
+            '- 状态 API/**[P0]** 与 PR/**#9**紧贴、请检查**.env**文件、请检查 **.env**（本地）并确认**[P0]**无误\n'
+            '- 保留 cache/**，**结论**：已修复**加粗**；检查 src/**/a.ts，详见 https://github.com/org/repo/pull/9（请确认**[P0]**无误）\n'
+            '- 匹配 **/*.ts、cache/**、请求/**[P0]**紧贴、保留已转义 \\*\\*字面星号\\*\\*\n'
             '- 保留 [**#9**](https://github.com/org/repo/pull/9?x=**(不改)**紧贴) 与 `中文**(不改)**紧贴`、https://github.com/org/repo/**\n'
             '```markdown\n'
             '代码块内**(不改)**紧贴 cache/**\n'
@@ -2038,8 +2040,10 @@ class ActionReceiptFooterTests(unittest.TestCase):
         expected = (
             '🧪 **[After｜v21]** （全角括号外贴）：**结论**：中文**全角括号（P0）**紧贴与引用**“重点”**紧贴保持原样\n'
             '- 中文**半角括号 (P0)** 紧贴、： **[P0]** （外贴全角）、价格 **$50**起、进度**100%** 完成、查看 **`slack-reply.py` 配置**说明、 **`slack-reply.py`** ：说明\n'
-            '- 保留 cache/\\*\\*，**结论**：已修复**加粗**；检查 src/\\*\\*/a.ts，详见 https://github.com/org/repo/pull/9，请确认 **[P0]** 无误\n'
-            '- 匹配 \\*\\*/*.ts、cache/\\*\\*、请求/**[P0]** 紧贴\n'
+            '- 结论：**通过**/未通过、支持 **Bot**/**User** 切换、请检查 **/tmp/a.json** 文件、修改了 **skills/moe-slack/** 目录\n'
+            '- 状态 API/**[P0]** 与 PR/**#9**紧贴、请检查 **.env**文件、请检查 **.env**（本地）并确认 **[P0]** 无误\n'
+            '- 保留 cache/\\*\\*，**结论**：已修复**加粗**；检查 src/\\*\\*/a.ts，详见 https://github.com/org/repo/pull/9（请确认 **[P0]** 无误）\n'
+            '- 匹配 \\*\\*/*.ts、cache/\\*\\*、请求/**[P0]** 紧贴、保留已转义 \\*\\*字面星号\\*\\*\n'
             '- 保留 [**#9**](https://github.com/org/repo/pull/9?x=**(不改)**紧贴) 与 `中文**(不改)**紧贴`、https://github.com/org/repo/**\n'
             '```markdown\n'
             '代码块内**(不改)**紧贴 cache/**\n'
@@ -2049,6 +2053,12 @@ class ActionReceiptFooterTests(unittest.TestCase):
         self.assertEqual(rendered['blocks'][0], {'type': 'markdown', 'text': expected})
         self.assertEqual(reply.render_reply(self.base_cfg, envelope, expected)['blocks'][0],
                          {'type': 'markdown', 'text': expected})
+
+        long_raw = ('x' * 11992) + '中**(a)**'
+        self.assertEqual(len(long_raw), 12000)
+        fallback = reply.render_reply(self.base_cfg, envelope, long_raw)
+        self.assertEqual(fallback['blocks'][0]['type'], 'section')
+        self.assertTrue(fallback['blocks'][-2]['text']['text'].endswith('中**(a)**'))
 
 
 if __name__ == '__main__':

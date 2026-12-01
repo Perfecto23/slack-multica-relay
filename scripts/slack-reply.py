@@ -390,7 +390,7 @@ def _link_destination_segments(text):
             depth = 0
             while cursor < len(text):
                 ch = text[cursor]
-                if ch.isspace() or ch in '<>"\'，。；：！？、）》】」』〕':
+                if ch.isspace() or ch in '<>"\'，。；：！？、（）《》【】「」『』〔〕〈〉“”‘’':
                     break
                 if ch == '\\' and cursor + 1 < len(text):
                     cursor += 2
@@ -458,20 +458,40 @@ def _needs_bold_boundary_space(outer_ch, inner_ch):
     return _is_slack_punct(inner_ch)
 
 
-def _is_path_glob_double_star(text, index):
+_NON_OPENING_FOLLOWERS = frozenset('，。；：！？、)]}）〉》」』】〕')
+_LEADING_GLOB_PREDECESSORS = frozenset("([{'\"，。；：！？、：《【「『（")
+_TRAILING_GLOB_FOLLOWERS = frozenset(",.;:!?，。；：！？、)]}）〉》」』】〕\"'")
+_PATH_TOKEN_STOP = frozenset('，。；：！？、）〕】」』》〉')
+
+
+def _is_unopened_path_glob(text, index, protected_mask):
     n = len(text)
     if index + 2 < n and text[index + 2] == '/':
+        if not (index == 0 or text[index - 1].isspace() or text[index - 1] in _LEADING_GLOB_PREDECESSORS):
+            return False
+        end = index + 3
+        while end < n and not text[end].isspace() and text[end] not in _PATH_TOKEN_STOP:
+            end += 1
+        k = index + 3
+        while k + 1 < end:
+            if (text[k] == '*' and text[k + 1] == '*'
+                    and not protected_mask[k] and not protected_mask[k + 1]
+                    and text[k - 1] != '*'
+                    and (k + 2 >= n or text[k + 2] != '*')
+                    and not _is_escaped_at(text, k)
+                    and text[k - 1] != '/'
+                    and (k + 2 >= n or text[k + 2] != '/')):
+                return False
+            k += 1
         return True
     if index > 0 and text[index - 1] == '/':
         prev_ok = index == 1 or (
             ord(text[index - 2]) < 128
             and (text[index - 2].isalnum() or text[index - 2] in '._-~*')
         )
-        return prev_ok and (index + 2 >= n or not text[index + 2].isalnum())
+        next_ok = index + 2 >= n or text[index + 2].isspace() or text[index + 2] in _TRAILING_GLOB_FOLLOWERS
+        return prev_ok and next_ok
     return False
-
-
-_NON_OPENING_FOLLOWERS = frozenset(',.;:!?，。；：！？、)]}）〉》」』】〕')
 
 
 def normalize_markdown_bold(text):
@@ -503,13 +523,11 @@ def normalize_markdown_bold(text):
                 and (i == 0 or full[i - 1] != '*')
                 and (i + 2 >= n or full[i + 2] != '*')
                 and not _is_escaped_at(full, i)):
-            if _is_path_glob_double_star(full, i):
+            if i > 0 and full[i - 1] == '/' and i + 2 < n and full[i + 2] == '/':
                 glob_escapes.add(i)
                 i += 2
                 continue
             can_close = open_pos is not None and i > open_pos + 2 and not full[i - 1].isspace()
-            can_open = (i + 2 < n and not full[i + 2].isspace()
-                        and full[i + 2] not in _NON_OPENING_FOLLOWERS)
             if can_close:
                 inner_first = full[open_pos + 2]
                 inner_last = full[i - 1]
@@ -520,7 +538,17 @@ def normalize_markdown_bold(text):
                     if _needs_bold_boundary_space(full[i + 2], inner_last):
                         space_insertions.add(i + 2)
                 open_pos = None
-            elif can_open:
+                i += 2
+                continue
+            if open_pos is None and _is_unopened_path_glob(full, i, protected_mask):
+                glob_escapes.add(i)
+                i += 2
+                continue
+            next_ch = full[i + 2] if i + 2 < n else ''
+            can_open = (bool(next_ch) and not next_ch.isspace()
+                        and next_ch not in _NON_OPENING_FOLLOWERS
+                        and not (next_ch in ',.;:!?' and (i + 3 >= n or full[i + 3].isspace())))
+            if can_open:
                 open_pos = i
             i += 2
             continue
