@@ -461,29 +461,10 @@ def _needs_bold_boundary_space(outer_ch, inner_ch):
 _NON_OPENING_FOLLOWERS = frozenset('，。；：！？、)]}）〉》」』】〕')
 _LEADING_GLOB_PREDECESSORS = frozenset("([{'\"，。；：！？、：《【「『（")
 _TRAILING_GLOB_FOLLOWERS = frozenset(",.;:!?，。；：！？、)]}）〉》」』】〕\"'")
-_PATH_TOKEN_STOP = frozenset('，。；：！？、）〕】」』》〉')
 
 
-def _is_unopened_path_glob(text, index, protected_mask):
+def _is_trailing_path_glob(text, index):
     n = len(text)
-    if index + 2 < n and text[index + 2] == '/':
-        if not (index == 0 or text[index - 1].isspace() or text[index - 1] in _LEADING_GLOB_PREDECESSORS):
-            return False
-        end = index + 3
-        while end < n and not text[end].isspace() and text[end] not in _PATH_TOKEN_STOP:
-            end += 1
-        k = index + 3
-        while k + 1 < end:
-            if (text[k] == '*' and text[k + 1] == '*'
-                    and not protected_mask[k] and not protected_mask[k + 1]
-                    and text[k - 1] != '*'
-                    and (k + 2 >= n or text[k + 2] != '*')
-                    and not _is_escaped_at(text, k)
-                    and text[k - 1] != '/'
-                    and (k + 2 >= n or text[k + 2] != '/')):
-                return False
-            k += 1
-        return True
     if index > 0 and text[index - 1] == '/':
         prev_ok = index == 1 or (
             ord(text[index - 2]) < 128
@@ -492,6 +473,50 @@ def _is_unopened_path_glob(text, index, protected_mask):
         next_ok = index + 2 >= n or text[index + 2].isspace() or text[index + 2] in _TRAILING_GLOB_FOLLOWERS
         return prev_ok and next_ok
     return False
+
+
+def _is_unopened_path_glob(text, index, protected_mask):
+    n = len(text)
+    if index + 2 < n and text[index + 2] == '/':
+        prev_ok = (index == 0 or text[index - 1].isspace()
+                   or ord(text[index - 1]) >= 128
+                   or text[index - 1] in _LEADING_GLOB_PREDECESSORS)
+        if not prev_ok:
+            return False
+        if index + 3 < n and text[index + 3] == '*':
+            return True
+        sim_open = True
+        stray = 0
+        k = index + 3
+        while k + 1 < n and text[k] != '\n':
+            if (text[k] == '*' and text[k + 1] == '*'
+                    and not protected_mask[k] and not protected_mask[k + 1]
+                    and text[k - 1] != '*'
+                    and (k + 2 >= n or text[k + 2] != '*')
+                    and not _is_escaped_at(text, k)):
+                if text[k - 1] == '/' and k + 2 < n and text[k + 2] == '/':
+                    k += 2
+                    continue
+                if sim_open and not text[k - 1].isspace():
+                    sim_open = False
+                    k += 2
+                    continue
+                if not sim_open and _is_trailing_path_glob(text, k):
+                    k += 2
+                    continue
+                nxt = text[k + 2] if k + 2 < n and text[k + 2] != '\n' else ''
+                can_open_k = (bool(nxt) and not nxt.isspace()
+                              and nxt not in _NON_OPENING_FOLLOWERS
+                              and not (nxt in ',.;:!?' and (k + 3 >= n or text[k + 3].isspace())))
+                if not sim_open and can_open_k:
+                    sim_open = True
+                else:
+                    stray += 1
+                k += 2
+                continue
+            k += 1
+        return sim_open or stray > 0
+    return _is_trailing_path_glob(text, index)
 
 
 def normalize_markdown_bold(text):
