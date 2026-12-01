@@ -2023,6 +2023,33 @@ class ActionReceiptFooterTests(unittest.TestCase):
                 reply.main(['--config', str(cfg_path), '--issue-id', 'I1',
                             '--clear-start-reaction', '--note', 'bad'])
 
+    def test_render_reply_normalizes_cjk_bold_outside_code_and_urls(self):
+        envelope = {'eventPayload': {**EVENT, 'messageTs': '101.000001'}}
+        source = (
+            '🧪 **[After｜v21]**（全角括号外贴）：**结论**：中文**全角括号（P0）**紧贴与引用**“重点”**紧贴保持原样\n'
+            '- 中文**半角括号 (P0)**紧贴、：**[P0]**（外贴全角）、价格**$50**起、进度**100%**完成、查看**`slack-reply.py` 配置**说明、**`slack-reply.py`**：说明\n'
+            '- 保留 cache/**，**结论**：已修复**加粗**；检查 src/**/a.ts，详见 https://github.com/org/repo/pull/9，请确认**[P0]**无误\n'
+            '- 匹配 **/*.ts、cache/**、请求/**[P0]**紧贴\n'
+            '- 保留 [**#9**](https://github.com/org/repo/pull/9?x=**(不改)**紧贴) 与 `中文**(不改)**紧贴`、https://github.com/org/repo/**\n'
+            '```markdown\n'
+            '代码块内**(不改)**紧贴 cache/**\n'
+            '```'
+        )
+        expected = (
+            '🧪 **[After｜v21]** （全角括号外贴）：**结论**：中文**全角括号（P0）**紧贴与引用**“重点”**紧贴保持原样\n'
+            '- 中文**半角括号 (P0)** 紧贴、： **[P0]** （外贴全角）、价格 **$50**起、进度**100%** 完成、查看 **`slack-reply.py` 配置**说明、 **`slack-reply.py`** ：说明\n'
+            '- 保留 cache/\\*\\*，**结论**：已修复**加粗**；检查 src/\\*\\*/a.ts，详见 https://github.com/org/repo/pull/9，请确认 **[P0]** 无误\n'
+            '- 匹配 \\*\\*/*.ts、cache/\\*\\*、请求/**[P0]** 紧贴\n'
+            '- 保留 [**#9**](https://github.com/org/repo/pull/9?x=**(不改)**紧贴) 与 `中文**(不改)**紧贴`、https://github.com/org/repo/**\n'
+            '```markdown\n'
+            '代码块内**(不改)**紧贴 cache/**\n'
+            '```'
+        )
+        rendered = reply.render_reply(self.base_cfg, envelope, source)
+        self.assertEqual(rendered['blocks'][0], {'type': 'markdown', 'text': expected})
+        self.assertEqual(reply.render_reply(self.base_cfg, envelope, expected)['blocks'][0],
+                         {'type': 'markdown', 'text': expected})
+
 
 if __name__ == '__main__':
     unittest.main()

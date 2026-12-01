@@ -326,6 +326,221 @@ def github_footers(path, config=None):
 
 
 MARKDOWN_BLOCK_LIMIT = 12000
+_FENCE_OPEN_RE = re.compile(r'(?m)^[ \t]{0,3}(?P<marker>`{3,}|~{3,})[^\n]*(?:\n|$)')
+_URL_START_RE = re.compile(r'(?:https?://|mailto:)', re.I)
+
+
+def _protected_markdown_segments(text):
+    result = []
+    pos = 0
+    while pos < len(text):
+        match = _FENCE_OPEN_RE.search(text, pos)
+        if match is None:
+            result.extend(_inline_markdown_segments(text[pos:]))
+            break
+        result.extend(_inline_markdown_segments(text[pos:match.start()]))
+        marker = match.group('marker')
+        close = re.compile(
+            rf'(?m)^[ \t]{{0,3}}{re.escape(marker[0])}{{{len(marker)},}}[ \t]*(?:\n|$)'
+        ).search(text, match.end())
+        if close is None:
+            result.append((True, text[match.start():]))
+            break
+        result.append((True, text[match.start():close.end()]))
+        pos = close.end()
+    return result or [(False, text)]
+
+
+def _inline_markdown_segments(text):
+    result = []
+    pos = 0
+    while pos < len(text):
+        start = text.find('`', pos)
+        if start < 0:
+            if pos < len(text):
+                result.extend(_link_destination_segments(text[pos:]))
+            break
+        if start > pos:
+            result.extend(_link_destination_segments(text[pos:start]))
+        end_run = start
+        while end_run < len(text) and text[end_run] == '`':
+            end_run += 1
+        marker = text[start:end_run]
+        close = text.find(marker, end_run)
+        if close < 0:
+            result.append((True, text[start:]))
+            break
+        close += len(marker)
+        result.append((True, text[start:close]))
+        pos = close
+    return result
+
+
+def _link_destination_segments(text):
+    result = []
+    pos = 0
+    while pos < len(text):
+        opener = text.find('](', pos)
+        url_match = _URL_START_RE.search(text, pos)
+        url_start = url_match.start() if url_match else -1
+        if opener < 0 and url_start < 0:
+            break
+        if url_start >= 0 and (opener < 0 or url_start < opener):
+            cursor = url_start
+            depth = 0
+            while cursor < len(text):
+                ch = text[cursor]
+                if ch.isspace() or ch in '<>"\'，。；：！？、）》】」』〕':
+                    break
+                if ch == '\\' and cursor + 1 < len(text):
+                    cursor += 2
+                    continue
+                if ch == '(':
+                    depth += 1
+                elif ch == ')':
+                    if depth == 0:
+                        break
+                    depth -= 1
+                cursor += 1
+            if url_start > pos:
+                result.append((False, text[pos:url_start]))
+            result.append((True, text[url_start:cursor]))
+            pos = cursor
+            continue
+        dest_start = opener + 2
+        depth = 1
+        cursor = dest_start
+        close = -1
+        while cursor < len(text):
+            ch = text[cursor]
+            if ch == '\\':
+                cursor += 2
+                continue
+            if ch == '(':
+                depth += 1
+            elif ch == ')':
+                depth -= 1
+                if depth == 0:
+                    close = cursor
+                    break
+            cursor += 1
+        if close < 0:
+            break
+        if dest_start > pos:
+            result.append((False, text[pos:dest_start]))
+        result.append((True, text[dest_start:close]))
+        pos = close
+    if pos < len(text):
+        result.append((False, text[pos:]))
+    return result or ([(False, text)] if text else [])
+
+
+def _is_escaped_at(text, index):
+    backslashes = 0
+    cursor = index - 1
+    while cursor >= 0 and text[cursor] == '\\':
+        backslashes += 1
+        cursor -= 1
+    return (backslashes % 2) == 1
+
+
+def _is_slack_punct(ch):
+    # Slack's server-side Markdown parser (`markdown` block and `markdown_text`)
+    # classifies only ASCII punctuation/symbols as punctuation; non-ASCII characters
+    # (including CJK ideographs and full-width CJK punctuation like `：`/`（`/`）`/`“`/`”`)
+    # are treated as non-punctuation word characters.
+    return bool(ch) and ord(ch) < 128 and not ch.isalnum() and not ch.isspace()
+
+
+def _needs_bold_boundary_space(outer_ch, inner_ch):
+    if not outer_ch or outer_ch.isspace() or _is_slack_punct(outer_ch):
+        return False
+    return _is_slack_punct(inner_ch)
+
+
+def _is_path_glob_double_star(text, index):
+    n = len(text)
+    if index + 2 < n and text[index + 2] == '/':
+        return True
+    if index > 0 and text[index - 1] == '/':
+        prev_ok = index == 1 or (
+            ord(text[index - 2]) < 128
+            and (text[index - 2].isalnum() or text[index - 2] in '._-~*')
+        )
+        return prev_ok and (index + 2 >= n or not text[index + 2].isalnum())
+    return False
+
+
+_NON_OPENING_FOLLOWERS = frozenset(',.;:!?，。；：！？、)]}）〉》」』】〕')
+
+
+def normalize_markdown_bold(text):
+    if '**' not in text:
+        return text
+    segments = _protected_markdown_segments(text)
+    full = ''.join(seg for _, seg in segments)
+    protected_mask = bytearray(len(full))
+    offset = 0
+    for protected, seg in segments:
+        end = offset + len(seg)
+        if protected:
+            protected_mask[offset:end] = b'\x01' * len(seg)
+        offset = end
+
+    space_insertions = set()
+    glob_escapes = set()
+    open_pos = None
+    i = 0
+    n = len(full)
+    while i < n:
+        ch = full[i]
+        if ch == '\n':
+            open_pos = None
+            i += 1
+            continue
+        if (i + 1 < n and ch == '*' and full[i + 1] == '*'
+                and not protected_mask[i] and not protected_mask[i + 1]
+                and (i == 0 or full[i - 1] != '*')
+                and (i + 2 >= n or full[i + 2] != '*')
+                and not _is_escaped_at(full, i)):
+            if _is_path_glob_double_star(full, i):
+                glob_escapes.add(i)
+                i += 2
+                continue
+            can_close = open_pos is not None and i > open_pos + 2 and not full[i - 1].isspace()
+            can_open = (i + 2 < n and not full[i + 2].isspace()
+                        and full[i + 2] not in _NON_OPENING_FOLLOWERS)
+            if can_close:
+                inner_first = full[open_pos + 2]
+                inner_last = full[i - 1]
+                if open_pos > 0 and full[open_pos - 1] != '\n':
+                    if _needs_bold_boundary_space(full[open_pos - 1], inner_first):
+                        space_insertions.add(open_pos)
+                if i + 2 < n and full[i + 2] != '\n':
+                    if _needs_bold_boundary_space(full[i + 2], inner_last):
+                        space_insertions.add(i + 2)
+                open_pos = None
+            elif can_open:
+                open_pos = i
+            i += 2
+            continue
+        i += 1
+
+    events = [(pos, ' ') for pos in space_insertions]
+    for pos in glob_escapes:
+        events.append((pos, '\\'))
+        events.append((pos + 1, '\\'))
+    if not events:
+        return full
+    events.sort(key=lambda item: item[0])
+    pieces = []
+    last = 0
+    for pos, ins in events:
+        pieces.append(full[last:pos])
+        pieces.append(ins)
+        last = pos
+    pieces.append(full[last:])
+    return ''.join(pieces)
 
 
 def render_reply(config, envelope, text, delivery_block_id=None, github_rows=None,
@@ -342,7 +557,9 @@ def render_reply(config, envelope, text, delivery_block_id=None, github_rows=Non
     body = re.sub(r'^\s*' + re.escape(display_name) + r'\s*[:：]\s*', '', body, count=1).strip()
     if not body or len(body) > 35000:
         raise ValueError('invalid_reply_length')
-    if len(body) <= MARKDOWN_BLOCK_LIMIT:
+    markdown_body = normalize_markdown_bold(body)
+    if len(markdown_body) <= MARKDOWN_BLOCK_LIMIT:
+        body = markdown_body
         blocks = [{'type': 'markdown', 'text': body}]
     else:
         # Slack caps markdown blocks at 12,000 characters per message; longer bodies fall back to mrkdwn sections.
